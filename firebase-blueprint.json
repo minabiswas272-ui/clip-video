@@ -1,0 +1,112 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile synced from Firebase Authentication.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address.",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google profile.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile sync."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "SavedVideo": {
+      "title": "SavedVideo",
+      "description": "A bookmarked YouTube video entry stored in a user's private saved history.",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "description": "11-character YouTube video identifier.",
+          "minLength": 11,
+          "maxLength": 11,
+          "pattern": "^[A-Za-z0-9_-]{11}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "canonicalUrl": {
+          "type": "string",
+          "description": "Normalized YouTube watch URL.",
+          "minLength": 30,
+          "maxLength": 60,
+          "pattern": "^https://www\\.youtube\\.com/watch\\?v=[A-Za-z0-9_-]{11}$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Video title retrieved from metadata.",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "channelName": {
+          "type": "string",
+          "description": "YouTube channel or author name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "YouTube thumbnail HTTPS URL.",
+          "minLength": 30,
+          "maxLength": 120,
+          "pattern": "^https://img\\.youtube\\.com/vi/[A-Za-z0-9_-]{11}/(hqdefault|maxresdefault)\\.jpg$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when video was saved."
+        }
+      },
+      "required": [
+        "videoId",
+        "ownerId",
+        "canonicalUrl",
+        "title",
+        "channelName",
+        "thumbnailUrl",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile document owned strictly by {userId}."
+    },
+    "/users/{userId}/savedVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/SavedVideo" },
+      "description": "User's private saved YouTube videos subcollection."
+    }
+  }
+}

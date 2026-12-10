@@ -1,0 +1,140 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default-deny all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidVideoId(videoId) {
+      return videoId is string && videoId.size() == 11 && videoId.matches('^[A-Za-z0-9_\\-]{11}$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 320
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedVideo(data, userId, videoId) {
+      return data.keys().hasAll(['videoId', 'ownerId', 'canonicalUrl', 'title', 'channelName', 'thumbnailUrl', 'createdAt'])
+        && data.keys().hasOnly(['videoId', 'ownerId', 'canonicalUrl', 'title', 'channelName', 'thumbnailUrl', 'createdAt'])
+        && data.videoId is string
+        && data.videoId == videoId
+        && isValidVideoId(data.videoId)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.canonicalUrl is string
+        && data.canonicalUrl.size() >= 30
+        && data.canonicalUrl.size() <= 60
+        && data.canonicalUrl.matches('^https://www\\.youtube\\.com/watch\\?v=[A-Za-z0-9_\\-]{11}$')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 300
+        && data.channelName is string
+        && data.channelName.size() >= 1
+        && data.channelName.size() <= 160
+        && data.thumbnailUrl is string
+        && data.thumbnailUrl.size() >= 30
+        && data.thumbnailUrl.size() <= 120
+        && data.thumbnailUrl.matches('^https://img\\.youtube\\.com/vi/[A-Za-z0-9_\\-]{11}/(hqdefault|maxresdefault)\\.jpg$')
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isVerifiedUser() && isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+      allow delete: if false;
+
+      match /savedVideos/{videoId} {
+        allow get: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidVideoId(videoId);
+        allow list: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidVideoId(videoId)
+          && isValidSavedVideo(incoming(), userId, videoId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidVideoId(videoId)
+          && isValidSavedVideo(incoming(), userId, videoId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().videoId == existing().videoId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channelName', 'thumbnailUrl'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidVideoId(videoId);
+      }
+    }
+  }
+}

@@ -1,0 +1,1092 @@
+import {
+  AlertCircle,
+  BarChart3,
+  Bookmark,
+  BookmarkCheck,
+  Captions,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Film,
+  ImageDown,
+  Loader2,
+  Music,
+  Play,
+  RotateCcw,
+  Scissors,
+  ShieldCheck,
+  Video,
+  X,
+  Zap,
+} from 'lucide-react';
+import { motion } from 'motion/react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  loadVideoWorkbenchPref,
+  saveVideoWorkbenchPref,
+  type WorkbenchTabKey,
+} from '../lib/localStorage';
+import {
+  buildApiDownloadUrl,
+  buildApiThumbnailUrl,
+  buildThumbnailOptions,
+  type EnrichedVideoInfo,
+  validateClipRange,
+} from '../lib/mediaExtractor';
+import {
+  buildApiSubtitleUrl,
+  buildSubtitleFilename,
+  formatCuesToSrt,
+  formatCuesToVtt,
+  formatSubtitleTimestamp,
+  type SubtitleCue,
+  type SubtitleFormat,
+} from '../lib/subtitles';
+import { type VideoDecisionAnalysis } from '../lib/videoDecisions';
+import { formatDuration } from '../lib/youtube';
+
+export type AnalysisStatus = 'idle' | 'loading' | 'success' | 'error';
+type WorkbenchTab = WorkbenchTabKey;
+
+interface VideoResultCardProps {
+  video: EnrichedVideoInfo;
+  isSaved: boolean;
+  isSaving: boolean;
+  analysisStatus: AnalysisStatus;
+  analysis: VideoDecisionAnalysis | null;
+  analysisError: string | null;
+  onSaveToggle: (video: EnrichedVideoInfo) => void;
+  onAnalyze: (video: EnrichedVideoInfo) => void;
+  onDownloadStart: (label: string, video?: EnrichedVideoInfo) => void;
+  onCobaltDownload: (canonicalUrl: string) => void;
+}
+
+export function VideoResultCard({
+  video,
+  isSaved,
+  isSaving,
+  analysisStatus,
+  analysis,
+  analysisError,
+  onSaveToggle,
+  onAnalyze,
+  onDownloadStart,
+  onCobaltDownload,
+}: VideoResultCardProps) {
+  const initialPref = useMemo(() => loadVideoWorkbenchPref(video.videoId), [video.videoId]);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [showPlayer, setShowPlayer] = useState(false);
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+    initialPref?.activeTab ?? (video.directStreamsAvailable ? 'video' : 'mirrors')
+  );
+  const [clipStartInput, setClipStartInput] = useState(initialPref?.clipStartInput ?? '');
+  const [clipEndInput, setClipEndInput] = useState(initialPref?.clipEndInput ?? '');
+
+  const defaultLang = video.captionTracks?.[0]?.languageCode ?? 'en';
+  const [selectedLang, setSelectedLang] = useState(initialPref?.selectedLang ?? defaultLang);
+  const [subtitleStatus, setSubtitleStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [subtitleAction, setSubtitleAction] = useState<SubtitleFormat | 'preview' | null>(null);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[] | null>(null);
+  const [subtitleSource, setSubtitleSource] = useState<'youtube-captions' | 'ai-transcription' | null>(null);
+  const [subtitleLoadedKey, setSubtitleLoadedKey] = useState<string | null>(null);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
+
+  useEffect(() => {
+    const savedPref = loadVideoWorkbenchPref(video.videoId);
+    setThumbFailed(false);
+    setShowPlayer(false);
+    setClipStartInput(savedPref?.clipStartInput ?? '');
+    setClipEndInput(savedPref?.clipEndInput ?? '');
+    setActiveTab(
+      savedPref?.activeTab ?? (video.directStreamsAvailable ? 'video' : 'mirrors')
+    );
+    setSelectedLang(
+      savedPref?.selectedLang ?? video.captionTracks?.[0]?.languageCode ?? 'en'
+    );
+    setSubtitleStatus('idle');
+    setSubtitleAction(null);
+    setSubtitleError(null);
+    setSubtitleCues(null);
+    setSubtitleSource(null);
+    setSubtitleLoadedKey(null);
+    setCopiedTranscript(false);
+  }, [video.videoId, video.directStreamsAvailable, video.captionTracks]);
+
+  useEffect(() => {
+    saveVideoWorkbenchPref(video.videoId, {
+      activeTab,
+      clipStartInput,
+      clipEndInput,
+      selectedLang,
+    });
+  }, [video.videoId, activeTab, clipStartInput, clipEndInput, selectedLang]);
+
+  const clipValidation = useMemo(
+    () => validateClipRange(clipStartInput, clipEndInput, video.durationSeconds),
+    [clipStartInput, clipEndInput, video.durationSeconds]
+  );
+
+  const hasClipInputs =
+    clipStartInput.trim().length > 0 || clipEndInput.trim().length > 0;
+  const activeClipStart = clipValidation.valid ? clipValidation.startSec : null;
+  const activeClipEnd = clipValidation.valid ? clipValidation.endSec : null;
+  const clipInvalid = hasClipInputs && !clipValidation.valid;
+
+  const currentSubtitleKey = `${video.videoId}:${selectedLang}:${activeClipStart ?? ''}:${activeClipEnd ?? ''}`;
+  const hasLoadedSubtitlesForCurrentKey =
+    subtitleStatus === 'success' &&
+    subtitleCues !== null &&
+    subtitleLoadedKey === currentSubtitleKey;
+
+  const languageOptions = useMemo(() => {
+    const fallbackPresets = [
+      { languageCode: 'en', label: 'English', isAutoGenerated: false },
+      { languageCode: 'es', label: 'Spanish', isAutoGenerated: false },
+      { languageCode: 'fr', label: 'French', isAutoGenerated: false },
+      { languageCode: 'de', label: 'German', isAutoGenerated: false },
+      { languageCode: 'pt', label: 'Portuguese', isAutoGenerated: false },
+      { languageCode: 'ja', label: 'Japanese', isAutoGenerated: false },
+      { languageCode: 'hi', label: 'Hindi', isAutoGenerated: false },
+    ];
+    const merged = [...(video.captionTracks ?? [])];
+    const seen = new Set(merged.map((t) => t.languageCode));
+    for (const preset of fallbackPresets) {
+      if (!seen.has(preset.languageCode)) {
+        seen.add(preset.languageCode);
+        merged.push(preset);
+      }
+    }
+    return merged;
+  }, [video.captionTracks]);
+
+  function triggerSubtitleBlobDownload(cues: SubtitleCue[], format: SubtitleFormat, lang: string) {
+    const content = format === 'vtt' ? formatCuesToVtt(cues) : formatCuesToSrt(cues);
+    const mimeType = format === 'vtt' ? 'text/vtt;charset=utf-8' : 'application/x-subrip;charset=utf-8';
+    const blob = new Blob([content], { type: mimeType });
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = buildSubtitleFilename(video.title, lang, format);
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+    }, 10_000);
+  }
+
+  async function handleSubtitleAction(action: SubtitleFormat | 'preview') {
+    if (clipInvalid) return;
+
+    if (hasLoadedSubtitlesForCurrentKey && subtitleCues) {
+      if (action === 'srt' || action === 'vtt') {
+        triggerSubtitleBlobDownload(subtitleCues, action, selectedLang);
+        onDownloadStart(`${action.toUpperCase()} subtitles`);
+      }
+      return;
+    }
+
+    setSubtitleStatus('loading');
+    setSubtitleAction(action);
+    setSubtitleError(null);
+
+    try {
+      const url = buildApiSubtitleUrl(
+        video.videoId,
+        'json',
+        selectedLang,
+        activeClipStart,
+        activeClipEnd
+      );
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        cues?: SubtitleCue[];
+        source?: 'youtube-captions' | 'ai-transcription';
+        languageCode?: string;
+        error?: string;
+      } | null;
+
+      if (!response.ok || !payload?.cues || payload.cues.length === 0) {
+        setSubtitleStatus('error');
+        setSubtitleError(
+          payload?.error || 'Could not extract captions or subtitles for this video.'
+        );
+        return;
+      }
+
+      setSubtitleCues(payload.cues);
+      setSubtitleSource(payload.source ?? null);
+      setSubtitleLoadedKey(currentSubtitleKey);
+      setSubtitleStatus('success');
+
+      if (action === 'srt' || action === 'vtt') {
+        triggerSubtitleBlobDownload(
+          payload.cues,
+          action,
+          payload.languageCode || selectedLang
+        );
+        onDownloadStart(`${action.toUpperCase()} subtitles`);
+      }
+    } catch (error) {
+      setSubtitleStatus('error');
+      setSubtitleError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Unable to reach subtitle extraction service right now.'
+      );
+    } finally {
+      setSubtitleAction(null);
+    }
+  }
+
+  async function handleCopyTranscript() {
+    if (!subtitleCues?.length) return;
+    const plain = subtitleCues.map((c) => c.text).join('\n');
+    try {
+      await navigator.clipboard.writeText(plain);
+      setCopiedTranscript(true);
+      window.setTimeout(() => setCopiedTranscript(false), 2000);
+    } catch {
+      // Ignore clipboard denial
+    }
+  }
+
+  const thumbnailList = useMemo(
+    () =>
+      video.thumbnails?.length
+        ? video.thumbnails
+        : buildThumbnailOptions(video.videoId),
+    [video.thumbnails, video.videoId]
+  );
+
+  const depthPercent = analysis
+    ? Math.max(0, Math.min(100, Math.round(analysis.referenceDepth.normalized * 100)))
+    : 0;
+
+  return (
+    <motion.section
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+      aria-label="Video preview and download options"
+      className="bg-[#111827] border border-[#232D3F] rounded-xl overflow-hidden"
+    >
+      {/* Video Preview Header */}
+      <div className="p-5 sm:p-6 border-b border-[#1E2636] grid grid-cols-1 md:grid-cols-[320px_1fr] gap-5 sm:gap-6 items-stretch">
+        <div className="relative aspect-video w-full rounded-lg overflow-hidden bg-[#0B0F17] border border-[#232D3F]">
+          {showPlayer ? (
+            <iframe
+              src={`https://www.youtube-nocookie.com/embed/${video.videoId}?rel=0`}
+              title={`Embedded preview for ${video.title}`}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+              className="w-full h-full border-0"
+            />
+          ) : !thumbFailed ? (
+            <>
+              <img
+                src={video.links.thumbnailPreviewUrl}
+                alt={`Thumbnail for ${video.title}`}
+                referrerPolicy="no-referrer"
+                onError={() => setThumbFailed(true)}
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/80 via-black/40 to-transparent pointer-events-none" />
+              {video.durationSeconds !== null && (
+                <span className="absolute bottom-2.5 left-2.5 px-1.5 py-0.5 rounded bg-black/80 font-mono text-xs font-medium text-white tabular-nums">
+                  {formatDuration(video.durationSeconds)}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowPlayer(true)}
+                className="absolute bottom-2 right-2 inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md bg-black/80 hover:bg-[#DC2626] text-xs font-semibold text-white transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                <Play className="w-3 h-3" aria-hidden="true" />
+                <span>Play Preview</span>
+              </button>
+            </>
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-2 text-[#64748B] bg-gradient-to-br from-[#161E2E] to-[#0B0F17] p-4 text-center">
+              <Film className="w-7 h-7 text-[#94A3B8]" aria-hidden="true" />
+              <span className="text-xs font-medium text-[#94A3B8] line-clamp-2">
+                {video.title}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col justify-between gap-4 min-w-0">
+          <div className="space-y-2.5">
+            <h2 className="font-display text-lg sm:text-xl font-semibold text-white leading-snug text-balance">
+              {video.title}
+            </h2>
+
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-[#94A3B8]">
+              {video.channelUrl ? (
+                <a
+                  href={video.channelUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#CBD5E1] hover:text-white transition-colors duration-150 hover:underline underline-offset-4"
+                >
+                  {video.channelName}
+                </a>
+              ) : (
+                <span>{video.channelName}</span>
+              )}
+              {video.durationSeconds !== null && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[#E2E8F0] tabular-nums">
+                    {formatDuration(video.durationSeconds)}
+                  </span>
+                </>
+              )}
+              {video.viewCount && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{video.viewCount}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>
+                ID <code className="font-mono text-[#E2E8F0]">{video.videoId}</code>
+              </span>
+              <span aria-hidden="true">·</span>
+              <a
+                href={video.canonicalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[#CBD5E1] hover:text-white transition-colors duration-150"
+              >
+                <span>YouTube</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-[#1E2636]">
+            <a
+              href={buildApiThumbnailUrl(video.videoId, 'maxres')}
+              download={`${video.videoId}-thumbnail.jpg`}
+              onClick={() => onDownloadStart('HD thumbnail')}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+            >
+              <ImageDown className="w-4 h-4 text-[#94A3B8]" aria-hidden="true" />
+              <span>Download Thumbnail (HD)</span>
+            </a>
+
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => onSaveToggle(video)}
+              className={`inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 border text-xs font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                isSaved
+                  ? 'bg-[#1E293D] border-[#22C55E]/50 text-white hover:bg-[#26334B]'
+                  : 'bg-[#161E2E] hover:bg-[#1E293D] border-[#263147] text-[#E2E8F0] hover:text-white'
+              }`}
+            >
+              {isSaving ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#94A3B8]" aria-hidden="true" />
+              ) : isSaved ? (
+                <BookmarkCheck className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
+              ) : (
+                <Bookmark className="w-4 h-4 text-[#94A3B8]" aria-hidden="true" />
+              )}
+              <span>{isSaved ? 'Saved in History' : 'Save Video'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={analysisStatus === 'loading'}
+              onClick={() => onAnalyze(video)}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+            >
+              {analysisStatus === 'loading' ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#EF4444]" aria-hidden="true" />
+              ) : (
+                <BarChart3 className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
+              )}
+              <span>
+                {analysisStatus === 'loading'
+                  ? 'Scoring...'
+                  : analysisStatus === 'success'
+                    ? 'Re-score Video'
+                    : 'Score & Categorize'}
+              </span>
+            </button>
+
+            {showPlayer && (
+              <button
+                type="button"
+                onClick={() => setShowPlayer(false)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-3.5 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#CBD5E1] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                <span>Show Thumbnail</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Tabbed Direct Downloads & Mirrors Workbench */}
+      <div className="p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="Download format categories"
+            className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0B0F17] border border-[#232D3F] rounded-lg self-start"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'video'}
+              onClick={() => setActiveTab('video')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'video'
+                  ? 'bg-[#1E293D] text-white'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Video className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Video MP4 ({video.videoFormats.length})</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'audio'}
+              onClick={() => setActiveTab('audio')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'audio'
+                  ? 'bg-[#1E293D] text-white'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Music className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Audio MP3 / M4A ({video.audioFormats.length})</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'subtitles'}
+              onClick={() => setActiveTab('subtitles')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'subtitles'
+                  ? 'bg-[#1E293D] text-white'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Captions className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                Subtitles (SRT / VTT
+                {video.captionTracks?.length ? ` · ${video.captionTracks.length}` : ''})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'thumbnails'}
+              onClick={() => setActiveTab('thumbnails')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'thumbnails'
+                  ? 'bg-[#1E293D] text-white'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <ImageDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Thumbnails</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'mirrors'}
+              onClick={() => setActiveTab('mirrors')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'mirrors'
+                  ? 'bg-[#1E293D] text-white'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>External Mirrors</span>
+            </button>
+          </div>
+
+          {video.streamNotice && (
+            <p className="text-xs text-[#FCA5A5]">{video.streamNotice}</p>
+          )}
+        </div>
+
+        {/* Optional Clip Trimmer (Video, Audio & Subtitles Tabs) */}
+        {(activeTab === 'subtitles' ||
+          ((activeTab === 'video' || activeTab === 'audio') &&
+            video.directStreamsAvailable)) && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#0E1420] border border-[#1E2636] rounded-lg">
+            <div className="flex items-center gap-2 text-xs text-[#CBD5E1]">
+              <Scissors className="w-3.5 h-3.5 text-[#EF4444] shrink-0" aria-hidden="true" />
+              <span className="font-medium">Clip Range (Optional)</span>
+              {hasClipInputs && clipValidation.valid && activeClipStart !== null && activeClipEnd !== null && (
+                <span className="font-mono text-[#94A3B8] tabular-nums">
+                  · Exporting {formatDuration(activeClipStart)} – {formatDuration(activeClipEnd)}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="sr-only" htmlFor="clip-start-input">
+                Clip start time
+              </label>
+              <input
+                id="clip-start-input"
+                type="text"
+                inputMode="text"
+                value={clipStartInput}
+                onChange={(e) => setClipStartInput(e.target.value)}
+                placeholder="Start (0:00)"
+                aria-label="Clip start time"
+                className="w-28 min-h-[36px] px-2.5 py-1 bg-[#0B0F17] border border-[#263147] rounded-md font-mono text-xs text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#EF4444]"
+              />
+              <span className="text-xs text-[#64748B]" aria-hidden="true">
+                to
+              </span>
+              <label className="sr-only" htmlFor="clip-end-input">
+                Clip end time
+              </label>
+              <input
+                id="clip-end-input"
+                type="text"
+                inputMode="text"
+                value={clipEndInput}
+                onChange={(e) => setClipEndInput(e.target.value)}
+                placeholder={
+                  video.durationSeconds !== null
+                    ? `End (${formatDuration(video.durationSeconds)})`
+                    : 'End (0:30)'
+                }
+                aria-label="Clip end time"
+                className="w-28 min-h-[36px] px-2.5 py-1 bg-[#0B0F17] border border-[#263147] rounded-md font-mono text-xs text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#EF4444]"
+              />
+              {hasClipInputs && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClipStartInput('');
+                    setClipEndInput('');
+                  }}
+                  aria-label="Reset clip range"
+                  className="inline-flex items-center justify-center min-h-[36px] px-2.5 py-1 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-medium text-[#CBD5E1] hover:text-white rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {clipInvalid && clipValidation.error && (
+          <p role="alert" className="text-xs text-[#FCA5A5]">
+            {clipValidation.error}
+          </p>
+        )}
+
+        {/* Tab Panel: Video MP4 */}
+        {activeTab === 'video' && (
+          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
+            {video.videoFormats.length === 0 ? (
+              <div className="p-5 text-sm text-[#94A3B8] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0E1420]">
+                <span>Direct MP4 streams are unavailable for this video. Use External Mirrors instead.</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('mirrors')}
+                  className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Open External Mirrors
+                </button>
+              </div>
+            ) : (
+              video.videoFormats.map((option) => {
+                const href = buildApiDownloadUrl(
+                  video.videoId,
+                  option.formatKey,
+                  activeClipStart,
+                  activeClipEnd
+                );
+                return (
+                  <div
+                    key={option.formatKey}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
+                      <span className="font-display text-sm font-semibold text-white min-w-[115px]">
+                        {option.qualityLabel}
+                      </span>
+                      <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                        {option.resolution}
+                        {option.fps && option.fps > 30 ? ` · ${option.fps}fps` : ''}
+                      </span>
+                      <span className="text-xs text-[#94A3B8]">{option.codecLabel}</span>
+                      <span className="font-mono text-xs text-[#CBD5E1] tabular-nums">
+                        {option.sizeLabel}
+                      </span>
+                    </div>
+
+                    {clipInvalid ? (
+                      <span className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] border border-[#263147] text-xs font-semibold text-[#64748B] rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center">
+                        Fix Clip Range
+                      </span>
+                    ) : (
+                      <a
+                        href={href}
+                        download
+                        onClick={() => onDownloadStart(`${option.qualityLabel} MP4`)}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Download MP4</span>
+                      </a>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Tab Panel: Audio MP3 / M4A */}
+        {activeTab === 'audio' && (
+          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
+            {video.audioFormats.length === 0 ? (
+              <div className="p-5 text-sm text-[#94A3B8] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0E1420]">
+                <span>Direct audio streams are unavailable for this video. Use External Mirrors instead.</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('mirrors')}
+                  className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Open External Mirrors
+                </button>
+              </div>
+            ) : (
+              video.audioFormats.map((option) => {
+                const href = buildApiDownloadUrl(
+                  video.videoId,
+                  option.formatKey,
+                  activeClipStart,
+                  activeClipEnd
+                );
+                return (
+                  <div
+                    key={option.formatKey}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
+                      <span className="font-display text-sm font-semibold text-white min-w-[165px]">
+                        {option.label}
+                      </span>
+                      <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                        {option.bitrateLabel}
+                      </span>
+                      <span className="text-xs text-[#94A3B8]">{option.codecLabel}</span>
+                      <span className="font-mono text-xs text-[#CBD5E1] tabular-nums">
+                        {option.sizeLabel}
+                      </span>
+                    </div>
+
+                    {clipInvalid ? (
+                      <span className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] border border-[#263147] text-xs font-semibold text-[#64748B] rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center">
+                        Fix Clip Range
+                      </span>
+                    ) : (
+                      <a
+                        href={href}
+                        download
+                        onClick={() => onDownloadStart(`${option.label}`)}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Download {option.container.toUpperCase()}</span>
+                      </a>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Tab Panel: Subtitles (SRT / VTT) */}
+        {activeTab === 'subtitles' && (
+          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
+            <div className="p-4 sm:p-5 bg-[#0E1420] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1 min-w-0">
+                <p className="font-display text-sm font-semibold text-white">
+                  Closed Captions &amp; Subtitles
+                </p>
+                <p className="text-xs text-[#94A3B8] leading-relaxed">
+                  {video.captionTracks?.length
+                    ? `${video.captionTracks.length} official YouTube ${video.captionTracks.length === 1 ? 'track' : 'tracks'} detected · falls back automatically to audio transcription when needed.`
+                    : 'No official YouTube caption track listed · extracts timestamped subtitles directly from the video audio stream.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <label className="sr-only" htmlFor="subtitle-language-select">
+                  Subtitle language
+                </label>
+                <select
+                  id="subtitle-language-select"
+                  aria-label="Subtitle language"
+                  value={selectedLang}
+                  onChange={(e) => setSelectedLang(e.target.value)}
+                  className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 bg-[#0B0F17] border border-[#263147] rounded-lg text-xs font-medium text-white focus:outline-none focus:border-[#EF4444]"
+                >
+                  {languageOptions.map((track) => (
+                    <option key={track.languageCode} value={track.languageCode}>
+                      {track.label} ({track.languageCode})
+                      {track.isAutoGenerated ? ' · Auto' : ''}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  disabled={clipInvalid || subtitleStatus === 'loading'}
+                  onClick={() => void handleSubtitleAction('srt')}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                >
+                  {subtitleStatus === 'loading' && subtitleAction === 'srt' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {subtitleStatus === 'loading' && subtitleAction === 'srt'
+                      ? 'Extracting...'
+                      : 'Download .SRT'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={clipInvalid || subtitleStatus === 'loading'}
+                  onClick={() => void handleSubtitleAction('vtt')}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                >
+                  {subtitleStatus === 'loading' && subtitleAction === 'vtt' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                  )}
+                  <span>
+                    {subtitleStatus === 'loading' && subtitleAction === 'vtt'
+                      ? 'Extracting...'
+                      : 'Download .VTT'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={clipInvalid || subtitleStatus === 'loading'}
+                  onClick={() => void handleSubtitleAction('preview')}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold text-[#CBD5E1] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                >
+                  {subtitleStatus === 'loading' && subtitleAction === 'preview' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#EF4444]" aria-hidden="true" />
+                  ) : (
+                    <Captions className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                  )}
+                  <span>
+                    {subtitleStatus === 'loading' && subtitleAction === 'preview'
+                      ? 'Extracting...'
+                      : hasLoadedSubtitlesForCurrentKey
+                        ? 'Loaded'
+                        : 'Preview Text'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {subtitleStatus === 'error' && subtitleError && (
+              <div
+                role="alert"
+                className="px-4 py-3 bg-[#0B0F17] flex items-start gap-2.5 text-xs text-[#FCA5A5]"
+              >
+                <AlertCircle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{subtitleError}</span>
+              </div>
+            )}
+
+            {hasLoadedSubtitlesForCurrentKey && subtitleCues && (
+              <div className="bg-[#0B0F17] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-[#94A3B8] tabular-nums">
+                    <span>{subtitleCues.length} cues</span>
+                    <span aria-hidden="true"> · </span>
+                    <span>
+                      {subtitleSource === 'youtube-captions'
+                        ? 'Official YouTube timedtext'
+                        : 'Audio speech transcription'}
+                    </span>
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyTranscript()}
+                    className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-medium text-[#CBD5E1] hover:text-white rounded-md cursor-pointer"
+                  >
+                    {copiedTranscript ? (
+                      <Check className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                    )}
+                    <span>{copiedTranscript ? 'Copied' : 'Copy Transcript'}</span>
+                  </button>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto divide-y divide-[#1E2636] border border-[#1E2636] rounded-md">
+                  {subtitleCues.map((cue, index) => (
+                    <div
+                      key={`${index}-${cue.startSec}`}
+                      className="px-3.5 py-2 flex flex-col sm:flex-row sm:items-baseline gap-1.5 sm:gap-4 text-xs bg-[#0E1420]"
+                    >
+                      <span className="font-mono text-[#94A3B8] tabular-nums shrink-0">
+                        {formatSubtitleTimestamp(cue.startSec, '.').slice(0, 8)}
+                      </span>
+                      <span className="text-[#E2E8F0] leading-relaxed">{cue.text}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab Panel: Thumbnails */}
+        {activeTab === 'thumbnails' && (
+          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
+            {thumbnailList.map((thumb) => (
+              <div
+                key={thumb.quality}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150"
+              >
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
+                  <span className="font-display text-sm font-semibold text-white">
+                    {thumb.label}
+                  </span>
+                  <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                    {thumb.dimensions} · JPG
+                  </span>
+                </div>
+
+                <a
+                  href={thumb.downloadUrl}
+                  download={`${video.videoId}-${thumb.quality}.jpg`}
+                  onClick={() => onDownloadStart(thumb.label)}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] hover:bg-[#DC2626] border border-[#263147] hover:border-[#DC2626] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                >
+                  <ImageDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Save JPG</span>
+                </a>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Tab Panel: External Mirrors */}
+        {activeTab === 'mirrors' && (
+          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
+            <a
+              href={video.links.server1Url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#EF4444]"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-[#161E2E] border border-[#232D3F] flex items-center justify-center shrink-0">
+                  <Zap className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white">
+                    Fast MP4 Download (Server 1)
+                  </p>
+                  <p className="text-xs text-[#94A3B8]">
+                    External resolution options via ssyoutube.com
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] group-hover:bg-[#DC2626] border border-[#263147] group-hover:border-[#DC2626] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center">
+                <span>Open Server 1</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </a>
+
+            <a
+              href={video.links.server2Url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#EF4444]"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-[#161E2E] border border-[#232D3F] flex items-center justify-center shrink-0">
+                  <Music className="w-4 h-4 text-[#CBD5E1]" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white">
+                    MP4 / MP3 Download (Server 2)
+                  </p>
+                  <p className="text-xs text-[#94A3B8]">
+                    External MP4 &amp; MP3 conversion via youtubepp.com
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] group-hover:bg-[#DC2626] border border-[#263147] group-hover:border-[#DC2626] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center">
+                <span>Open Server 2</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </a>
+
+            <a
+              href={video.links.cobaltUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => onCobaltDownload(video.canonicalUrl)}
+              className="group flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#EF4444]"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-[#161E2E] border border-[#232D3F] flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white">
+                    Ad-Free Download (Cobalt)
+                  </p>
+                  <p className="text-xs text-[#94A3B8]">
+                    Copies the YouTube link to your clipboard and opens cobalt.tools
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] group-hover:bg-[#DC2626] border border-[#263147] group-hover:border-[#DC2626] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center">
+                <span>Copy &amp; Open Cobalt</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+            </a>
+          </div>
+        )}
+      </div>
+
+      {/* Calibrated Video Classification & Scoring (Decisions API) */}
+      {analysisStatus !== 'idle' && (
+        <div
+          aria-live="polite"
+          className="px-5 sm:px-6 py-5 border-t border-[#1E2636] bg-[#0E1420] space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-display text-sm font-semibold text-[#E2E8F0]">
+              Format Guidance &amp; Content Score
+            </h3>
+            <span className="text-xs text-[#94A3B8]">
+              Calibrated classification &amp; rubric score
+            </span>
+          </div>
+
+          {analysisStatus === 'loading' && (
+            <div className="flex items-center gap-3 py-2 text-xs sm:text-sm text-[#CBD5E1]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#EF4444] shrink-0" aria-hidden="true" />
+              <span>Evaluating category, format fit, audio suitability, and reference depth...</span>
+            </div>
+          )}
+
+          {analysisStatus === 'error' && analysisError && (
+            <div
+              role="alert"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-1"
+            >
+              <div className="flex items-start gap-2.5 text-xs sm:text-sm text-[#FCA5A5]">
+                <AlertCircle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{analysisError}</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onAnalyze(video)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            </div>
+          )}
+
+          {analysisStatus === 'success' && analysis && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 pt-1">
+              <div className="border-t border-[#1E2636] pt-3 space-y-1">
+                <p className="text-xs font-medium text-[#94A3B8]">Category</p>
+                <p className="text-sm font-semibold text-white">{analysis.category.label}</p>
+                <p className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                  {Math.round(analysis.category.confidence * 100)}% confidence
+                </p>
+              </div>
+
+              <div className="border-t border-[#1E2636] pt-3 space-y-1">
+                <p className="text-xs font-medium text-[#94A3B8]">Recommended Format</p>
+                <p className="text-sm font-semibold text-white">
+                  {analysis.recommendedFormat.label}
+                </p>
+                <p className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                  {Math.round(analysis.recommendedFormat.confidence * 100)}% confidence
+                </p>
+              </div>
+
+              <div className="border-t border-[#1E2636] pt-3 space-y-1">
+                <p className="text-xs font-medium text-[#94A3B8]">Listening Mode</p>
+                <p className="text-sm font-semibold text-white">
+                  {analysis.isAudioFriendly.verdict}
+                </p>
+                <p className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                  P(audio) {Math.round(analysis.isAudioFriendly.probability * 100)}%
+                </p>
+              </div>
+
+              <div className="border-t border-[#1E2636] pt-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-[#94A3B8]">Reference Depth</p>
+                  <span className="font-mono text-xs font-semibold text-white tabular-nums">
+                    {analysis.referenceDepth.score.toFixed(1)} / {analysis.referenceDepth.maxScore}
+                  </span>
+                </div>
+                <svg
+                  viewBox="0 0 100 4"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                  className="w-full h-1.5 rounded-sm bg-[#161E2E] block"
+                >
+                  <rect x="0" y="0" width={depthPercent} height="4" fill="#EF4444" />
+                </svg>
+                <p className="text-xs text-[#CBD5E1] leading-snug">
+                  {analysis.referenceDepth.topLabel}
+                  <span className="font-mono text-[#94A3B8] tabular-nums">
+                    {' · '}
+                    {Math.round(analysis.referenceDepth.confidence * 100)}%
+                  </span>
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </motion.section>
+  );
+}
