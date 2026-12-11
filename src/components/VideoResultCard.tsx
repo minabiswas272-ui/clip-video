@@ -21,6 +21,8 @@ import {
   Video,
   X,
   Zap,
+  FileJson,
+  FileText,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
@@ -31,6 +33,7 @@ import {
 } from '../lib/localStorage';
 import { QRCodeModal } from './QRCodeModal';
 import { AudioWaveformCutter } from './AudioWaveformCutter';
+import { VideoTrimmer } from './VideoTrimmer';
 import {
   buildApiDownloadUrl,
   buildApiThumbnailUrl,
@@ -97,6 +100,7 @@ export function VideoResultCard({
   const [subtitleLoadedKey, setSubtitleLoadedKey] = useState<string | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [isQROpen, setIsQROpen] = useState(false);
+  const [selectedBitrate, setSelectedBitrate] = useState<'320' | '192' | '128'>('320');
 
   const [aiSummaryStatus, setAiSummaryStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [aiSummaryData, setAiSummaryData] = useState<{
@@ -237,6 +241,72 @@ export function VideoResultCard({
     window.setTimeout(() => {
       URL.revokeObjectURL(objectUrl);
     }, 10_000);
+  }
+
+  function triggerTxtTranscriptDownload(cues: SubtitleCue[], lang: string) {
+    const plainText = cues.map((c) => c.text).join('\n');
+    const blob = new Blob([plainText], { type: 'text/plain;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = `${video.videoId}-${lang}-transcript.txt`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+    onDownloadStart('Plain Text Transcript (.TXT)');
+  }
+
+  function triggerJsonMetadataDownload() {
+    const jsonStr = JSON.stringify(video, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = `${video.videoId}-metadata.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+    onDownloadStart('Video Metadata (.JSON)');
+  }
+
+  function downloadThumbnailAsFormat(imageUrl: string, label: string, format: 'jpg' | 'webp') {
+    if (format === 'jpg') {
+      const anchor = document.createElement('a');
+      anchor.href = imageUrl;
+      anchor.download = `${video.videoId}-${label}.jpg`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      onDownloadStart(`${label} Thumbnail (JPG)`);
+      return;
+    }
+
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 1280;
+        canvas.height = img.naturalHeight || 720;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0);
+          const dataUrl = canvas.toDataURL('image/webp', 0.92);
+          const anchor = document.createElement('a');
+          anchor.href = dataUrl;
+          anchor.download = `${video.videoId}-${label}.webp`;
+          document.body.appendChild(anchor);
+          anchor.click();
+          document.body.removeChild(anchor);
+          onDownloadStart(`${label} Thumbnail (WebP)`);
+        }
+      };
+      img.src = imageUrl;
+    } catch {
+      onDownloadStart(`${label} Thumbnail`);
+    }
   }
 
   async function handleSubtitleAction(action: SubtitleFormat | 'preview') {
@@ -502,6 +572,15 @@ export function VideoResultCard({
               <QrCode className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
               <span>QR Code</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => triggerJsonMetadataDownload()}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+            >
+              <FileJson className="w-4 h-4 text-[#38BDF8]" aria-hidden="true" />
+              <span>Metadata (.JSON)</span>
+            </button>
           </div>
         </div>
       </div>
@@ -717,7 +796,21 @@ export function VideoResultCard({
 
         {/* Tab Panel: Video MP4 */}
         {activeTab === 'video' && (
-          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
+          <div className="space-y-4">
+            {video.directStreamsAvailable && (
+              <VideoTrimmer
+                videoId={video.videoId}
+                durationSeconds={video.durationSeconds}
+                clipStartInput={clipStartInput}
+                clipEndInput={clipEndInput}
+                onClipChange={(start, end) => {
+                  setClipStartInput(start);
+                  setClipEndInput(end);
+                }}
+              />
+            )}
+
+            <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
             {video.videoFormats.length === 0 ? (
               <div className="p-5 text-sm text-[#94A3B8] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0E1420]">
                 <span>Direct MP4 streams are unavailable for this video. Use External Mirrors instead.</span>
@@ -781,12 +874,37 @@ export function VideoResultCard({
                 );
               })
             )}
+            </div>
           </div>
         )}
 
         {/* Tab Panel: Audio MP3 / M4A */}
         {activeTab === 'audio' && (
           <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#0E1420] border border-[#1E2636] rounded-lg">
+              <div className="flex items-center gap-2 text-xs text-[#CBD5E1]">
+                <Music className="w-3.5 h-3.5 text-[#EF4444] shrink-0" aria-hidden="true" />
+                <span className="font-semibold text-white">Audio Bitrate Quality Selector</span>
+                <span className="text-[#94A3B8]">· MP3 &amp; M4A encoder</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="sr-only" htmlFor="audio-bitrate-select">
+                  Audio bitrate selector
+                </label>
+                <select
+                  id="audio-bitrate-select"
+                  aria-label="Audio bitrate selector"
+                  value={selectedBitrate}
+                  onChange={(e) => setSelectedBitrate(e.target.value as '320' | '192' | '128')}
+                  className="min-h-[38px] px-3 py-1.5 bg-[#0B0F17] border border-[#263147] rounded-md text-xs font-semibold text-white focus:outline-none focus:border-[#EF4444]"
+                >
+                  <option value="320">320 kbps (Ultra Quality MP3)</option>
+                  <option value="192">192 kbps (High Quality MP3)</option>
+                  <option value="128">128 kbps (Standard M4A / MP3)</option>
+                </select>
+              </div>
+            </div>
+
             {video.audioFormats.length > 0 && (
               <AudioWaveformCutter
                 videoId={video.videoId}
@@ -820,11 +938,14 @@ export function VideoResultCard({
               ) : (
                 video.audioFormats.map((option) => {
                   const isAudioMirror = option.mode === 'mirror' || !video.directStreamsAvailable;
+                  const formatKeyToUse = option.formatKey.startsWith('mp3-')
+                    ? (`mp3-${selectedBitrate}` as any)
+                    : option.formatKey;
                   const href = isAudioMirror
                     ? video.links.server2Url
                     : buildApiDownloadUrl(
                         video.videoId,
-                        option.formatKey,
+                        formatKeyToUse,
                         activeClipStart,
                         activeClipEnd
                       );
@@ -990,18 +1111,29 @@ export function VideoResultCard({
                     </span>
                   </p>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyTranscript()}
-                    className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-medium text-[#CBD5E1] hover:text-white rounded-md cursor-pointer"
-                  >
-                    {copiedTranscript ? (
-                      <Check className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
-                    )}
-                    <span>{copiedTranscript ? 'Copied' : 'Copy Transcript'}</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => triggerTxtTranscriptDownload(subtitleCues, selectedLang)}
+                      className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-medium text-[#CBD5E1] hover:text-white rounded-md cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-[#38BDF8]" aria-hidden="true" />
+                      <span>Download .TXT</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyTranscript()}
+                      className="inline-flex items-center gap-1.5 min-h-[32px] px-3 py-1 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-medium text-[#CBD5E1] hover:text-white rounded-md cursor-pointer"
+                    >
+                      {copiedTranscript ? (
+                        <Check className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                      )}
+                      <span>{copiedTranscript ? 'Copied' : 'Copy Transcript'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="max-h-60 overflow-y-auto divide-y divide-[#1E2636] border border-[#1E2636] rounded-md">
@@ -1101,32 +1233,61 @@ export function VideoResultCard({
 
         {/* Tab Panel: Thumbnails */}
         {activeTab === 'thumbnails' && (
-          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
-            {thumbnailList.map((thumb) => (
-              <div
-                key={thumb.quality}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150"
-              >
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
-                  <span className="font-display text-sm font-semibold text-white">
-                    {thumb.label}
-                  </span>
-                  <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
-                    {thumb.dimensions} · JPG
-                  </span>
-                </div>
+          <div className="space-y-4">
+            <div className="p-4 bg-[#0E1420] border border-[#1E2636] rounded-lg">
+              <p className="font-display text-xs font-semibold text-white uppercase tracking-wider">
+                Dedicated Thumbnail &amp; Artwork Downloader
+              </p>
+              <p className="text-xs text-[#94A3B8]">
+                Preview and save highest-resolution YouTube cover artwork in both standard JPG and lightweight WebP formats.
+              </p>
+            </div>
 
-                <a
-                  href={thumb.downloadUrl}
-                  download={`${video.videoId}-${thumb.quality}.jpg`}
-                  onClick={() => onDownloadStart(thumb.label)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] hover:bg-[#DC2626] border border-[#263147] hover:border-[#DC2626] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {thumbnailList.map((thumb) => (
+                <div
+                  key={thumb.quality}
+                  className="bg-[#0E1420] border border-[#1E2636] rounded-lg overflow-hidden flex flex-col justify-between p-4 space-y-3"
                 >
-                  <ImageDown className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Save JPG</span>
-                </a>
-              </div>
-            ))}
+                  <div className="relative aspect-video rounded bg-[#0B0F17] overflow-hidden border border-[#232D3F]">
+                    <img
+                      src={thumb.downloadUrl}
+                      alt={thumb.label}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/80 font-mono text-[10px] font-semibold text-white">
+                      {thumb.dimensions}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="font-display text-sm font-semibold text-white">{thumb.label}</p>
+                    <p className="text-xs text-[#94A3B8]">Quality tier: <code className="text-[#CBD5E1]">{thumb.quality}</code></p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1E2636]">
+                    <button
+                      type="button"
+                      onClick={() => downloadThumbnailAsFormat(thumb.downloadUrl, thumb.quality, 'jpg')}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 bg-[#161E2E] hover:bg-[#DC2626] border border-[#263147] hover:border-[#DC2626] text-xs font-semibold text-white rounded-lg transition-colors cursor-pointer"
+                    >
+                      <ImageDown className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Save JPG</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => downloadThumbnailAsFormat(thumb.downloadUrl, thumb.quality, 'webp')}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#CBD5E1] hover:text-white rounded-lg transition-colors cursor-pointer"
+                    >
+                      <ImageDown className="w-3.5 h-3.5 text-[#38BDF8]" aria-hidden="true" />
+                      <span>Save WebP</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 

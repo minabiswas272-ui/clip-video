@@ -1,6 +1,7 @@
 import { type User } from 'firebase/auth';
 import { LogIn, LogOut, Sparkles } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SpeedTestWidget } from './SpeedTestWidget';
 
 interface HeaderProps {
   authReady: boolean;
@@ -85,6 +86,7 @@ export function Header({ authReady, user, onSignIn, onSignOut, onOpenAR }: Heade
             <span className="sm:hidden">AR 3D</span>
           </button>
 
+          <SpeedTestWidget />
           <PWAInstallButton />
           {!authReady ? (
             <div className="h-10 w-24 rounded-lg bg-[#161E2E] animate-pulse" />
