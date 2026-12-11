@@ -1,17 +1,138 @@
 <!doctype html>
 <html lang="en" class="dark">
   <head>
+    <script>
+      // AI Studio preview environment: HMR is disabled via DISABLE_HMR.
+      // Intercept Vite HMR WebSocket so client avoids attempting failing connections across Cloud Run preview proxy.
+      (function () {
+        if (typeof window === 'undefined') return;
+
+        window.addEventListener(
+          'unhandledrejection',
+          function (e) {
+            var reason = e && e.reason;
+            var msg = (reason && (reason.message || reason.stack)) || String(reason || '');
+            if (msg.indexOf('WebSocket') !== -1 || msg.indexOf('closed without opened') !== -1) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+
+        window.addEventListener(
+          'error',
+          function (e) {
+            var msg = (e && (e.message || e.filename)) || '';
+            if (String(msg).indexOf('WebSocket') !== -1 || String(msg).indexOf('closed without opened') !== -1) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+
+        if (typeof window.WebSocket === 'function') {
+          var OriginalWS = window.WebSocket;
+          function PatchedWebSocket(url, protocols) {
+            var urlStr = String(url || '');
+            var isHmr =
+              urlStr.indexOf('vite-hmr') !== -1 ||
+              urlStr.indexOf('token=') !== -1 ||
+              protocols === 'vite-hmr' ||
+              protocols === 'vite-ping' ||
+              (Array.isArray(protocols) &&
+                (protocols.indexOf('vite-hmr') !== -1 || protocols.indexOf('vite-ping') !== -1));
+
+            if (isHmr) {
+              var listeners = {};
+              var socketStub = {
+                CONNECTING: 0,
+                OPEN: 1,
+                CLOSING: 2,
+                CLOSED: 3,
+                readyState: 1,
+                url: urlStr,
+                protocol: typeof protocols === 'string' ? protocols : 'vite-hmr',
+                extensions: '',
+                bufferedAmount: 0,
+                binaryType: 'blob',
+                onopen: null,
+                onclose: null,
+                onmessage: null,
+                onerror: null,
+                addEventListener: function (type, fn) {
+                  listeners[type] = listeners[type] || [];
+                  listeners[type].push(fn);
+                },
+                removeEventListener: function (type, fn) {
+                  if (listeners[type]) {
+                    listeners[type] = listeners[type].filter(function (f) {
+                      return f !== fn;
+                    });
+                  }
+                },
+                dispatchEvent: function (evt) {
+                  var list = listeners[evt.type] || [];
+                  for (var i = 0; i < list.length; i++) {
+                    try {
+                      list[i].call(socketStub, evt);
+                    } catch (_) {}
+                  }
+                  var propHandler = socketStub['on' + evt.type];
+                  if (typeof propHandler === 'function') {
+                    try {
+                      propHandler.call(socketStub, evt);
+                    } catch (_) {}
+                  }
+                  return true;
+                },
+                send: function () {},
+                close: function () {
+                  socketStub.readyState = 3;
+                },
+              };
+
+              if (typeof Object.setPrototypeOf === 'function') {
+                Object.setPrototypeOf(socketStub, OriginalWS.prototype);
+              }
+
+              if (typeof queueMicrotask === 'function') {
+                queueMicrotask(function () {
+                  socketStub.dispatchEvent(new Event('open'));
+                });
+              } else {
+                setTimeout(function () {
+                  socketStub.dispatchEvent(new Event('open'));
+                }, 0);
+              }
+
+              return socketStub;
+            }
+
+            return new OriginalWS(url, protocols);
+          }
+
+          PatchedWebSocket.prototype = OriginalWS.prototype;
+          PatchedWebSocket.CONNECTING = OriginalWS.CONNECTING;
+          PatchedWebSocket.OPEN = OriginalWS.OPEN;
+          PatchedWebSocket.CLOSING = OriginalWS.CLOSING;
+          PatchedWebSocket.CLOSED = OriginalWS.CLOSED;
+          window.WebSocket = PatchedWebSocket;
+        }
+      })();
+    </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ClipVault — YouTube Video &amp; Audio Downloader</title>
     <meta
       name="description"
-      content="Extract YouTube video metadata and access direct MP4 video and MP3/M4A audio download formats from watch links, youtu.be URLs, and Shorts."
+      content="A clean, dark-themed YouTube video and audio downloader for extracting video metadata and direct MP4 and MP3/M4A download formats."
     />
     <meta property="og:title" content="ClipVault — YouTube Video & Audio Downloader" />
     <meta
       property="og:description"
-      content="Extract YouTube video metadata and access direct MP4 video and MP3/M4A audio download formats from watch links, youtu.be URLs, and Shorts."
+      content="A clean, dark-themed YouTube video and audio downloader for extracting video metadata and direct MP4 and MP3/M4A download formats."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />

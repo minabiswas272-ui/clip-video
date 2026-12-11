@@ -100,6 +100,23 @@ test('extractMediaInfoFromPlayerResponse builds video, audio, and thumbnail opti
   assert.equal(info.thumbnails[0].downloadUrl, '/api/thumbnail?id=dQw4w9WgXcQ&quality=maxres');
 });
 
+test('extractMediaInfoFromPlayerResponse populates mirror formats when direct streams are blocked', () => {
+  const info = extractMediaInfoFromPlayerResponse(
+    {
+      playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'Sign in to confirm you are not a bot' },
+      videoDetails: { videoId: '9bZkp7q19f0', title: 'Protected Video', lengthSeconds: '240' },
+    },
+    '9bZkp7q19f0'
+  );
+
+  assert.equal(info.directStreamsAvailable, false);
+  assert.equal(info.videoFormats.length, 3);
+  assert.equal(info.audioFormats.length, 3);
+  assert.equal(info.videoFormats[0].mode, 'mirror');
+  assert.equal(info.audioFormats[0].mode, 'mirror');
+  assert.match(info.streamNotice ?? '', /bot/i);
+});
+
 test('selectStreamUrlsForDownload chooses direct or muxed targets safely', () => {
   const payload = {
     playabilityStatus: { status: 'OK' },
