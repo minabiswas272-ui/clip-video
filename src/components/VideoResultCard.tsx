@@ -13,9 +13,11 @@ import {
   Loader2,
   Music,
   Play,
+  QrCode,
   RotateCcw,
   Scissors,
   ShieldCheck,
+  Sparkles,
   Video,
   X,
   Zap,
@@ -27,6 +29,8 @@ import {
   saveVideoWorkbenchPref,
   type WorkbenchTabKey,
 } from '../lib/localStorage';
+import { QRCodeModal } from './QRCodeModal';
+import { AudioWaveformCutter } from './AudioWaveformCutter';
 import {
   buildApiDownloadUrl,
   buildApiThumbnailUrl,
@@ -92,6 +96,14 @@ export function VideoResultCard({
   const [subtitleSource, setSubtitleSource] = useState<'youtube-captions' | 'ai-transcription' | null>(null);
   const [subtitleLoadedKey, setSubtitleLoadedKey] = useState<string | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
+  const [isQROpen, setIsQROpen] = useState(false);
+
+  const [aiSummaryStatus, setAiSummaryStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [aiSummaryData, setAiSummaryData] = useState<{
+    summary: string[];
+    chapters: Array<{ timestamp: string; title: string; description: string }>;
+  } | null>(null);
+  const [aiSummaryError, setAiSummaryError] = useState<string | null>(null);
 
   useEffect(() => {
     const savedPref = loadVideoWorkbenchPref(video.videoId);
@@ -112,7 +124,50 @@ export function VideoResultCard({
     setSubtitleSource(null);
     setSubtitleLoadedKey(null);
     setCopiedTranscript(false);
+    setAiSummaryStatus('idle');
+    setAiSummaryData(null);
+    setAiSummaryError(null);
   }, [video.videoId, video.directStreamsAvailable, video.captionTracks]);
+
+  async function handleFetchAiSummary(targetVideo: EnrichedVideoInfo) {
+    setAiSummaryStatus('loading');
+    setAiSummaryError(null);
+    try {
+      const response = await fetch('/api/video-chapters-summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          videoId: targetVideo.videoId,
+          title: targetVideo.title,
+          channelName: targetVideo.channelName,
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        summary?: string[];
+        chapters?: Array<{ timestamp: string; title: string; description: string }>;
+        error?: string;
+      } | null;
+
+      if (!response.ok || !payload?.summary || !payload?.chapters) {
+        setAiSummaryStatus('error');
+        setAiSummaryError(payload?.error || `Could not generate AI summary (status ${response.status}).`);
+        return;
+      }
+
+      setAiSummaryData({
+        summary: payload.summary,
+        chapters: payload.chapters,
+      });
+      setAiSummaryStatus('success');
+    } catch (error) {
+      setAiSummaryStatus('error');
+      setAiSummaryError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Unable to reach the AI summary endpoint.'
+      );
+    }
+  }
 
   useEffect(() => {
     saveVideoWorkbenchPref(video.videoId, {
@@ -431,6 +486,15 @@ export function VideoResultCard({
                 <span>Show Thumbnail</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setIsQROpen(true)}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+            >
+              <QrCode className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
+              <span>QR Code</span>
+            </button>
           </div>
         </div>
       </div>
@@ -519,6 +583,26 @@ export function VideoResultCard({
             >
               <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
               <span>External Mirrors</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'ai-summary'}
+              onClick={() => {
+                setActiveTab('ai-summary');
+                if (aiSummaryStatus === 'idle') {
+                  void handleFetchAiSummary(video);
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'ai-summary'
+                  ? 'bg-[#1E293D] text-white'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
+              <span>AI Summary &amp; Chapters</span>
             </button>
           </div>
 
@@ -664,63 +748,83 @@ export function VideoResultCard({
 
         {/* Tab Panel: Audio MP3 / M4A */}
         {activeTab === 'audio' && (
-          <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
-            {video.audioFormats.length === 0 ? (
-              <div className="p-5 text-sm text-[#94A3B8] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0E1420]">
-                <span>Direct audio streams are unavailable for this video. Use External Mirrors instead.</span>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('mirrors')}
-                  className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Open External Mirrors
-                </button>
-              </div>
-            ) : (
-              video.audioFormats.map((option) => {
-                const href = buildApiDownloadUrl(
-                  video.videoId,
-                  option.formatKey,
-                  activeClipStart,
-                  activeClipEnd
-                );
-                return (
-                  <div
-                    key={option.formatKey}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150"
-                  >
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
-                      <span className="font-display text-sm font-semibold text-white min-w-[165px]">
-                        {option.label}
-                      </span>
-                      <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
-                        {option.bitrateLabel}
-                      </span>
-                      <span className="text-xs text-[#94A3B8]">{option.codecLabel}</span>
-                      <span className="font-mono text-xs text-[#CBD5E1] tabular-nums">
-                        {option.sizeLabel}
-                      </span>
-                    </div>
-
-                    {clipInvalid ? (
-                      <span className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] border border-[#263147] text-xs font-semibold text-[#64748B] rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center">
-                        Fix Clip Range
-                      </span>
-                    ) : (
-                      <a
-                        href={href}
-                        download
-                        onClick={() => onDownloadStart(`${option.label}`)}
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
-                      >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Download {option.container.toUpperCase()}</span>
-                      </a>
-                    )}
-                  </div>
-                );
-              })
+          <div className="space-y-4">
+            {video.audioFormats.length > 0 && (
+              <AudioWaveformCutter
+                videoId={video.videoId}
+                durationSeconds={video.durationSeconds}
+                clipStartInput={clipStartInput}
+                clipEndInput={clipEndInput}
+                onClipChange={(start, end) => {
+                  setClipStartInput(start);
+                  setClipEndInput(end);
+                }}
+                audioPreviewUrl={
+                  video.audioFormats[0]
+                    ? buildApiDownloadUrl(video.videoId, video.audioFormats[0].formatKey, activeClipStart, activeClipEnd)
+                    : undefined
+                }
+              />
             )}
+
+            <div className="border border-[#1E2636] rounded-lg overflow-hidden divide-y divide-[#1E2636]">
+              {video.audioFormats.length === 0 ? (
+                <div className="p-5 text-sm text-[#94A3B8] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#0E1420]">
+                  <span>Direct audio streams are unavailable for this video. Use External Mirrors instead.</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('mirrors')}
+                    className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Open External Mirrors
+                  </button>
+                </div>
+              ) : (
+                video.audioFormats.map((option) => {
+                  const href = buildApiDownloadUrl(
+                    video.videoId,
+                    option.formatKey,
+                    activeClipStart,
+                    activeClipEnd
+                  );
+                  return (
+                    <div
+                      key={option.formatKey}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3.5 bg-[#0E1420] hover:bg-[#141C2B] transition-colors duration-150"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
+                        <span className="font-display text-sm font-semibold text-white min-w-[165px]">
+                          {option.label}
+                        </span>
+                        <span className="font-mono text-xs text-[#94A3B8] tabular-nums">
+                          {option.bitrateLabel}
+                        </span>
+                        <span className="text-xs text-[#94A3B8]">{option.codecLabel}</span>
+                        <span className="font-mono text-xs text-[#CBD5E1] tabular-nums">
+                          {option.sizeLabel}
+                        </span>
+                      </div>
+
+                      {clipInvalid ? (
+                        <span className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#161E2E] border border-[#263147] text-xs font-semibold text-[#64748B] rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center">
+                          Fix Clip Range
+                        </span>
+                      ) : (
+                        <a
+                          href={href}
+                          download
+                          onClick={() => onDownloadStart(`${option.label}`)}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Download {option.container.toUpperCase()}</span>
+                        </a>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         )}
 
@@ -751,7 +855,10 @@ export function VideoResultCard({
                   className="min-h-[44px] sm:min-h-[38px] px-3 py-1.5 bg-[#0B0F17] border border-[#263147] rounded-lg text-xs font-medium text-white focus:outline-none focus:border-[#EF4444]"
                 >
                   {languageOptions.map((track) => (
-                    <option key={track.languageCode} value={track.languageCode}>
+                    <option
+                      key={`${track.languageCode}-${track.isAutoGenerated ? 'asr' : 'cc'}`}
+                      value={track.languageCode}
+                    >
                       {track.label} ({track.languageCode})
                       {track.isAutoGenerated ? ' · Auto' : ''}
                     </option>
@@ -868,6 +975,83 @@ export function VideoResultCard({
                 </div>
               </div>
             )}
+
+            {/* Dedicated Multilingual Subtitle Downloads Section */}
+            <div className="p-4 sm:p-5 bg-[#0B0F17] space-y-3">
+              <div className="space-y-1">
+                <p className="font-display text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+                  Multilingual Subtitle Languages ({languageOptions.length})
+                </p>
+                <p className="text-xs text-[#64748B]">
+                  Download timestamped .SRT and .VTT caption files instantly for any supported language.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {languageOptions.map((track) => {
+                  const trackMode = track.isAutoGenerated ? 'auto' : 'any';
+                  const srtUrl = buildApiSubtitleUrl(
+                    video.videoId,
+                    'srt',
+                    track.languageCode,
+                    activeClipStart ?? undefined,
+                    activeClipEnd ?? undefined,
+                    trackMode
+                  );
+                  const vttUrl = buildApiSubtitleUrl(
+                    video.videoId,
+                    'vtt',
+                    track.languageCode,
+                    activeClipStart ?? undefined,
+                    activeClipEnd ?? undefined,
+                    trackMode
+                  );
+
+                  return (
+                    <div
+                      key={`${track.languageCode}-${track.isAutoGenerated ? 'asr' : 'cc'}`}
+                      className="flex items-center justify-between gap-3 p-3 bg-[#0E1420] border border-[#1E2636] rounded-lg hover:border-[#2A364F] transition-colors"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-white truncate">
+                            {track.label}
+                          </span>
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#161E2E] border border-[#263147] text-[#CBD5E1]">
+                            {track.languageCode}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#94A3B8]">
+                          {track.isAutoGenerated ? 'Auto-generated track' : 'Official caption track'}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <a
+                          href={srtUrl}
+                          download={`${video.videoId}-${track.languageCode}.srt`}
+                          onClick={() => onDownloadStart(`${track.label} SRT Subtitles`)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#161E2E] hover:bg-[#DC2626] border border-[#263147] hover:border-[#DC2626] text-[11px] font-semibold text-white rounded-md transition-colors duration-150"
+                        >
+                          <Download className="w-3 h-3" aria-hidden="true" />
+                          <span>SRT</span>
+                        </a>
+
+                        <a
+                          href={vttUrl}
+                          download={`${video.videoId}-${track.languageCode}.vtt`}
+                          onClick={() => onDownloadStart(`${track.label} VTT Subtitles`)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-[11px] font-semibold text-[#CBD5E1] hover:text-white rounded-md transition-colors duration-150"
+                        >
+                          <Download className="w-3 h-3 text-[#94A3B8]" aria-hidden="true" />
+                          <span>VTT</span>
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -985,6 +1169,98 @@ export function VideoResultCard({
             </a>
           </div>
         )}
+
+        {/* Tab Panel: AI Summary & Chapters */}
+        {activeTab === 'ai-summary' && (
+          <div className="border border-[#1E2636] rounded-lg overflow-hidden bg-[#0E1420] p-5 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-semibold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
+                  <span>AI Chapter Breakdown &amp; Bullet-Point Summary</span>
+                </h3>
+                <p className="text-xs text-[#94A3B8]">
+                  Generated instantly by Gemini using video metadata and semantic analysis.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={aiSummaryStatus === 'loading'}
+                onClick={() => void handleFetchAiSummary(video)}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg transition-colors duration-150 shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {aiSummaryStatus === 'loading' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#EF4444]" aria-hidden="true" />
+                ) : (
+                  <RotateCcw className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                )}
+                <span>{aiSummaryStatus === 'loading' ? 'Generating...' : 'Refresh AI Summary'}</span>
+              </button>
+            </div>
+
+            {aiSummaryStatus === 'loading' && (
+              <div className="py-12 flex flex-col items-center justify-center space-y-3">
+                <Loader2 className="w-8 h-8 animate-spin text-[#EF4444]" aria-hidden="true" />
+                <p className="text-xs text-[#94A3B8]">Synthesizing chapters and key takeaways with Gemini...</p>
+              </div>
+            )}
+
+            {aiSummaryStatus === 'error' && (
+              <div
+                role="alert"
+                className="p-4 bg-[#111827] border border-[#7F1D1D] rounded-lg flex items-start gap-3 text-xs text-[#FCA5A5]"
+              >
+                <AlertCircle className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{aiSummaryError}</span>
+              </div>
+            )}
+
+            {aiSummaryStatus === 'success' && aiSummaryData && (
+              <div className="space-y-6">
+                {/* Bullet-point takeaways */}
+                <div className="space-y-3">
+                  <h4 className="font-display text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+                    Key Takeaways &amp; Summary
+                  </h4>
+                  <ul className="space-y-2">
+                    {aiSummaryData.summary.map((point, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5 text-xs text-[#E2E8F0] leading-relaxed">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#EF4444] shrink-0 mt-1.5" />
+                        <span>{point}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* Chapter breakdown */}
+                <div className="space-y-3 pt-4 border-t border-[#1E2636]">
+                  <h4 className="font-display text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+                    Chronological Chapter Breakdown ({aiSummaryData.chapters.length} chapters)
+                  </h4>
+                  <div className="space-y-2">
+                    {aiSummaryData.chapters.map((ch, idx) => (
+                      <div
+                        key={idx}
+                        className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 p-3.5 bg-[#111827] border border-[#232D3F] rounded-lg"
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <span className="font-mono text-xs font-bold text-[#EF4444] bg-[#161E2E] border border-[#263147] px-2 py-1 rounded shrink-0 tabular-nums">
+                            {ch.timestamp}
+                          </span>
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="text-xs font-semibold text-white">{ch.title}</p>
+                            <p className="text-xs text-[#94A3B8] leading-relaxed">{ch.description}</p>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Calibrated Video Classification & Scoring (Decisions API) */}
@@ -1087,6 +1363,25 @@ export function VideoResultCard({
           )}
         </div>
       )}
+
+      <QRCodeModal
+        isOpen={isQROpen}
+        onClose={() => setIsQROpen(false)}
+        title={video.title}
+        canonicalUrl={video.canonicalUrl}
+        directMp4Url={
+          (typeof window !== 'undefined' ? window.location.origin : '') +
+          buildApiDownloadUrl(video.videoId, 'mp4-720', activeClipStart, activeClipEnd)
+        }
+        directMp3Url={
+          (typeof window !== 'undefined' ? window.location.origin : '') +
+          buildApiDownloadUrl(video.videoId, 'mp3-320', activeClipStart, activeClipEnd)
+        }
+        subtitleUrl={
+          (typeof window !== 'undefined' ? window.location.origin : '') +
+          buildApiSubtitleUrl(video.videoId, 'srt', selectedLang, activeClipStart ?? undefined, activeClipEnd ?? undefined)
+        }
+      />
     </motion.section>
   );
 }

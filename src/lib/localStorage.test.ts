@@ -3,12 +3,16 @@ import test from 'node:test';
 import { buildDownloadTargets, type VideoPreviewData } from './downloader.ts';
 import {
   bulkUpsertLocalSavedVideos,
+  calculateLocalStorageUsage,
   clearLocalRecentActivity,
   clearLocalSavedVideos,
+  ESTIMATED_LOCAL_STORAGE_QUOTA_BYTES,
+  formatStorageBytes,
   loadLocalRecentActivity,
   loadLocalSavedVideos,
   loadLocalWorkspace,
   loadVideoWorkbenchPref,
+  MAX_LOCAL_SAVED_VIDEOS,
   mergeSavedVideosWithCloud,
   recordLocalActivity,
   removeLocalSavedVideo,
@@ -164,4 +168,54 @@ test('saveLocalWorkspace and saveVideoWorkbenchPref round-trip workspace and per
     clipEndInput: '0:45',
     selectedLang: 'en',
   });
+});
+
+test('calculateLocalStorageUsage measures byte breakdown, bookmark capacity, and status thresholds', () => {
+  const storage = createMemoryStorage();
+
+  const emptyUsage = calculateLocalStorageUsage(storage);
+  assert.equal(emptyUsage.bookmarkCount, 0);
+  assert.equal(emptyUsage.bookmarkLimit, MAX_LOCAL_SAVED_VIDEOS);
+  assert.equal(emptyUsage.bookmarkPercent, 0);
+  assert.equal(emptyUsage.bookmarkRemaining, MAX_LOCAL_SAVED_VIDEOS);
+  assert.equal(emptyUsage.totalBytes, 0);
+  assert.equal(emptyUsage.quotaBytes, ESTIMATED_LOCAL_STORAGE_QUOTA_BYTES);
+  assert.equal(emptyUsage.status, 'healthy');
+  assert.equal(emptyUsage.categories.length, 4);
+
+  const video1 = makeSampleVideo('dQw4w9WgXcQ', 'First Saved Video');
+  const video2 = makeSampleVideo('9bZkp7q19f0', 'Second Saved Video');
+  upsertLocalSavedVideo(video1, 'local_device', storage);
+  upsertLocalSavedVideo(video2, 'local_device', storage);
+  recordLocalActivity(video1, 'Downloaded MP4', storage);
+  saveVideoWorkbenchPref(
+    'dQw4w9WgXcQ',
+    { activeTab: 'audio', clipStartInput: '0:05', clipEndInput: '0:30', selectedLang: 'en' },
+    storage
+  );
+
+  const populatedUsage = calculateLocalStorageUsage(storage);
+  assert.equal(populatedUsage.bookmarkCount, 2);
+  assert.equal(populatedUsage.bookmarkPercent, 2);
+  assert.equal(populatedUsage.bookmarkRemaining, MAX_LOCAL_SAVED_VIDEOS - 2);
+  assert.ok(populatedUsage.totalBytes > 500);
+  assert.ok(populatedUsage.categories[0].bytes > 0);
+  assert.ok(populatedUsage.categories[1].bytes > 0);
+  assert.ok(populatedUsage.categories[3].bytes > 0);
+  assert.equal(populatedUsage.status, 'healthy');
+
+  const moderateUsage = calculateLocalStorageUsage(storage, 65, 10);
+  assert.equal(moderateUsage.status, 'moderate');
+  assert.equal(moderateUsage.bookmarkPercent, 65);
+
+  const nearLimitUsage = calculateLocalStorageUsage(storage, 90, 10);
+  assert.equal(nearLimitUsage.status, 'near-limit');
+  assert.equal(nearLimitUsage.bookmarkRemaining, 10);
+});
+
+test('formatStorageBytes formats bytes, kilobytes, and megabytes cleanly', () => {
+  assert.equal(formatStorageBytes(0), '0 B');
+  assert.equal(formatStorageBytes(512), '512 B');
+  assert.equal(formatStorageBytes(1536), '1.5 KB');
+  assert.equal(formatStorageBytes(5 * 1024 * 1024), '5.00 MB');
 });

@@ -11,6 +11,7 @@ import {
 import { useState } from 'react';
 import { type RecentActivityRecord } from '../lib/localStorage';
 import { type SavedVideoRecord } from '../lib/savedVideos';
+import { LocalStorageUsageWidget } from './LocalStorageUsageWidget';
 
 interface SavedVideosSectionProps {
   user: User | null;
@@ -132,6 +133,11 @@ export function SavedVideosSection({
           Cloud sync notice: {historyError} Your bookmarks remain safely stored in Local Storage.
         </div>
       )}
+
+      <LocalStorageUsageWidget
+        savedVideos={savedVideos}
+        recentActivity={recentActivity}
+      />
 
       {activeTab === 'saved' ? (
         savedVideos.length === 0 ? (

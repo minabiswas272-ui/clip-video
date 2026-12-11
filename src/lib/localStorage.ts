@@ -45,7 +45,13 @@ export interface PersistedWorkspaceState {
   analysisData: VideoDecisionAnalysis | null;
 }
 
-export type WorkbenchTabKey = 'video' | 'audio' | 'subtitles' | 'thumbnails' | 'mirrors';
+export type WorkbenchTabKey =
+  | 'video'
+  | 'audio'
+  | 'subtitles'
+  | 'thumbnails'
+  | 'mirrors'
+  | 'ai-summary';
 
 export interface VideoWorkbenchPref {
   activeTab: WorkbenchTabKey;
@@ -440,6 +446,7 @@ const VALID_WORKBENCH_TABS = new Set<WorkbenchTabKey>([
   'subtitles',
   'thumbnails',
   'mirrors',
+  'ai-summary',
 ]);
 
 export function loadVideoWorkbenchPref(
@@ -495,4 +502,149 @@ export function saveVideoWorkbenchPref(
 
   const bounded = Object.fromEntries(nextEntries.slice(0, MAX_VIDEO_PREF_ENTRIES));
   safeWriteJson(LOCAL_STORAGE_KEYS.VIDEO_PREFS, bounded, storage);
+}
+
+export const ESTIMATED_LOCAL_STORAGE_QUOTA_BYTES = 5 * 1024 * 1024; // ~5 MB standard browser localStorage quota
+
+export type StorageCapacityStatus = 'healthy' | 'moderate' | 'near-limit';
+
+export interface StorageCategoryBreakdown {
+  id: 'bookmarks' | 'recent' | 'workspace' | 'prefs';
+  label: string;
+  bytes: number;
+  sharePercent: number;
+  detailLabel: string;
+}
+
+export interface LocalStorageUsageSnapshot {
+  bookmarkCount: number;
+  bookmarkLimit: number;
+  bookmarkPercent: number;
+  bookmarkRemaining: number;
+  recentCount: number;
+  recentLimit: number;
+  totalBytes: number;
+  quotaBytes: number;
+  quotaPercent: number;
+  averageBytesPerBookmark: number;
+  status: StorageCapacityStatus;
+  categories: StorageCategoryBreakdown[];
+}
+
+export function formatStorageBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function measureStorageEntryBytes(key: string, storage: StorageLike | null): number {
+  if (!storage) return 0;
+  try {
+    const raw = storage.getItem(key);
+    if (!raw || raw === '[]' || raw === '{}') return 0;
+    // Browsers store localStorage keys and values as UTF-16 code units (2 bytes per char)
+    return (key.length + raw.length) * 2;
+  } catch {
+    return 0;
+  }
+}
+
+export function calculateLocalStorageUsage(
+  storage?: StorageLike,
+  bookmarkCountOverride?: number,
+  recentCountOverride?: number
+): LocalStorageUsageSnapshot {
+  const target = getBrowserStorage(storage);
+
+  const savedVideosBytes = measureStorageEntryBytes(LOCAL_STORAGE_KEYS.SAVED_VIDEOS, target);
+  const recentActivityBytes = measureStorageEntryBytes(LOCAL_STORAGE_KEYS.RECENT_ACTIVITY, target);
+  const workspaceBytes = measureStorageEntryBytes(LOCAL_STORAGE_KEYS.WORKSPACE, target);
+  const videoPrefsBytes = measureStorageEntryBytes(LOCAL_STORAGE_KEYS.VIDEO_PREFS, target);
+
+  const bookmarkCount =
+    typeof bookmarkCountOverride === 'number'
+      ? Math.max(0, Math.min(MAX_LOCAL_SAVED_VIDEOS, bookmarkCountOverride))
+      : loadLocalSavedVideos(target ?? undefined).length;
+
+  const recentCount =
+    typeof recentCountOverride === 'number'
+      ? Math.max(0, Math.min(MAX_LOCAL_RECENT_ACTIVITY, recentCountOverride))
+      : loadLocalRecentActivity(target ?? undefined).length;
+
+  const prefsObj = safeReadJson<Record<string, unknown>>(LOCAL_STORAGE_KEYS.VIDEO_PREFS, target ?? undefined);
+  const prefCount =
+    prefsObj && typeof prefsObj === 'object' ? Object.keys(prefsObj).length : 0;
+
+  const totalBytes =
+    savedVideosBytes + recentActivityBytes + workspaceBytes + videoPrefsBytes;
+  const quotaBytes = ESTIMATED_LOCAL_STORAGE_QUOTA_BYTES;
+
+  const bookmarkPercent = Math.min(
+    100,
+    Math.round((bookmarkCount / MAX_LOCAL_SAVED_VIDEOS) * 100)
+  );
+  const bookmarkRemaining = Math.max(0, MAX_LOCAL_SAVED_VIDEOS - bookmarkCount);
+  const quotaPercent =
+    totalBytes > 0
+      ? Math.min(100, Math.round((totalBytes / quotaBytes) * 1000) / 10)
+      : 0;
+
+  const averageBytesPerBookmark =
+    bookmarkCount > 0 && savedVideosBytes > 0
+      ? Math.round(savedVideosBytes / bookmarkCount)
+      : 480;
+
+  const highestLoad = Math.max(bookmarkPercent, quotaPercent);
+  const status: StorageCapacityStatus =
+    highestLoad >= 85 ? 'near-limit' : highestLoad >= 60 ? 'moderate' : 'healthy';
+
+  const toShare = (bytes: number): number =>
+    totalBytes > 0 ? Math.round((bytes / totalBytes) * 100) : 0;
+
+  const categories: StorageCategoryBreakdown[] = [
+    {
+      id: 'bookmarks',
+      label: 'Saved Bookmarks',
+      bytes: savedVideosBytes,
+      sharePercent: toShare(savedVideosBytes),
+      detailLabel: `${bookmarkCount} / ${MAX_LOCAL_SAVED_VIDEOS} slots`,
+    },
+    {
+      id: 'recent',
+      label: 'Recent Activity',
+      bytes: recentActivityBytes,
+      sharePercent: toShare(recentActivityBytes),
+      detailLabel: `${recentCount} / ${MAX_LOCAL_RECENT_ACTIVITY} items`,
+    },
+    {
+      id: 'workspace',
+      label: 'Workspace Cache',
+      bytes: workspaceBytes,
+      sharePercent: toShare(workspaceBytes),
+      detailLabel: workspaceBytes > 0 ? 'Active session' : 'Empty',
+    },
+    {
+      id: 'prefs',
+      label: 'Video Settings',
+      bytes: videoPrefsBytes,
+      sharePercent: toShare(videoPrefsBytes),
+      detailLabel: `${prefCount} / ${MAX_VIDEO_PREF_ENTRIES} configs`,
+    },
+  ];
+
+  return {
+    bookmarkCount,
+    bookmarkLimit: MAX_LOCAL_SAVED_VIDEOS,
+    bookmarkPercent,
+    bookmarkRemaining,
+    recentCount,
+    recentLimit: MAX_LOCAL_RECENT_ACTIVITY,
+    totalBytes,
+    quotaBytes,
+    quotaPercent,
+    averageBytesPerBookmark,
+    status,
+    categories,
+  };
 }

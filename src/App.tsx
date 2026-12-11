@@ -2,12 +2,15 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AlertCircle, RotateCcw } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { type BatchQueueItem, BatchQueuePanel } from './components/BatchQueuePanel';
+import { ARGalleryModal } from './components/ARGalleryModal';
+import { BatchQueuePanel, type BatchQueueItem } from './components/BatchQueuePanel';
+import { DownloadSpeedMonitor } from './components/DownloadSpeedMonitor';
 import { Header } from './components/Header';
 import { InfoSections } from './components/InfoSections';
 import { LoadingSkeleton } from './components/LoadingSkeleton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SavedVideosSection } from './components/SavedVideosSection';
+import { SubtitleDownloaderSection } from './components/SubtitleDownloaderSection';
 import { Toast } from './components/Toast';
 import { type FetchInputMode, UrlFetcherForm } from './components/UrlFetcherForm';
 import { type AnalysisStatus, VideoResultCard } from './components/VideoResultCard';
@@ -72,6 +75,8 @@ export default function App() {
   );
   const [copied, setCopied] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isAROpen, setIsAROpen] = useState(false);
+  const [activeDownloadLabel, setActiveDownloadLabel] = useState<string | null>(null);
 
   const [batchStatus, setBatchStatus] = useState<FetchStatus>(
     initialWorkspace.batchItems.length > 0 ? 'success' : 'idle'
@@ -726,6 +731,7 @@ export default function App() {
     if (activeVideo) {
       setRecentActivity(recordLocalActivity(activeVideo, `Downloaded ${label}`));
     }
+    setActiveDownloadLabel(label);
     showToast(`Preparing ${label} download...`);
   }
 
@@ -906,6 +912,7 @@ export default function App() {
           user={user}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
+          onOpenAR={() => setIsAROpen(true)}
         />
 
         <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
@@ -1050,6 +1057,12 @@ export default function App() {
             )}
           </section>
 
+          <SubtitleDownloaderSection
+            activeVideo={videoData}
+            savedVideos={savedVideos}
+            onDownloadStart={handleDownloadStart}
+          />
+
           <SavedVideosSection
             user={user}
             savedVideos={savedVideos}
@@ -1074,6 +1087,16 @@ export default function App() {
 
         <OfflineIndicator />
         <Toast message={toastMessage} onDismiss={() => setToastMessage(null)} />
+        <DownloadSpeedMonitor
+          activeTaskLabel={activeDownloadLabel}
+          onDismiss={() => setActiveDownloadLabel(null)}
+        />
+        <ARGalleryModal
+          isOpen={isAROpen}
+          onClose={() => setIsAROpen(false)}
+          savedVideos={savedVideos}
+          onSelectVideo={handleSelectHistoryVideo}
+        />
       </div>
     </MotionConfig>
   );

@@ -1,5 +1,5 @@
 import { type User } from 'firebase/auth';
-import { LogIn, LogOut } from 'lucide-react';
+import { LogIn, LogOut, Sparkles } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
@@ -7,9 +7,10 @@ interface HeaderProps {
   user: User | null;
   onSignIn: () => void;
   onSignOut: () => void;
+  onOpenAR: () => void;
 }
 
-export function Header({ authReady, user, onSignIn, onSignOut }: HeaderProps) {
+export function Header({ authReady, user, onSignIn, onSignOut, onOpenAR }: HeaderProps) {
   const shortName =
     user?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'Account';
 
@@ -47,6 +48,12 @@ export function Header({ authReady, user, onSignIn, onSignOut }: HeaderProps) {
             Downloader
           </a>
           <a
+            href="#subtitles"
+            className="hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 py-1 hover:underline underline-offset-4"
+          >
+            Subtitles
+          </a>
+          <a
             href="#saved-history"
             className="hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 py-1 hover:underline underline-offset-4"
           >
@@ -59,12 +66,6 @@ export function Header({ authReady, user, onSignIn, onSignOut }: HeaderProps) {
             Supported Links
           </a>
           <a
-            href="#servers"
-            className="hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 py-1 hover:underline underline-offset-4"
-          >
-            Servers
-          </a>
-          <a
             href="#faq"
             className="hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 py-1 hover:underline underline-offset-4"
           >
@@ -73,6 +74,17 @@ export function Header({ authReady, user, onSignIn, onSignOut }: HeaderProps) {
         </nav>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenAR}
+            aria-label="Open AR 3D Gallery"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold text-white bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
+            <span className="hidden sm:inline">AR 3D Gallery</span>
+            <span className="sm:hidden">AR 3D</span>
+          </button>
+
           <PWAInstallButton />
           {!authReady ? (
             <div className="h-10 w-24 rounded-lg bg-[#161E2E] animate-pulse" />
@@ -101,3 +113,4 @@ export function Header({ authReady, user, onSignIn, onSignOut }: HeaderProps) {
     </header>
   );
 }
+
