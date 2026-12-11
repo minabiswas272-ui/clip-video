@@ -1,11 +1,11 @@
 import { type BatchQueueItem } from '../components/BatchQueuePanel';
 import { type FetchInputMode } from '../components/UrlFetcherForm';
-import { type VideoPreviewData } from './downloader';
-import { type EnrichedVideoInfo } from './mediaExtractor';
+import { buildDownloadTargets, type VideoPreviewData } from './downloader';
+import { buildThumbnailOptions, type EnrichedVideoInfo } from './mediaExtractor';
 import { type SavedVideoRecord } from './savedVideos';
 import { BLUEPRINT_CONSTRAINTS, buildSavedVideoPayload } from './savedVideoValidation';
 import { type VideoDecisionAnalysis } from './videoDecisions';
-import { buildCanonicalYouTubeUrl, YOUTUBE_VIDEO_ID_REGEX } from './youtube';
+import { buildCanonicalYouTubeUrl, isSafeHttpUrl, YOUTUBE_VIDEO_ID_REGEX } from './youtube';
 
 export const LOCAL_STORAGE_KEYS = {
   SAVED_VIDEOS: 'clipvault:saved_videos:v1',
@@ -389,10 +389,26 @@ export function loadLocalWorkspace(storage?: StorageLike): PersistedWorkspaceSta
       : null;
 
   let videoData: EnrichedVideoInfo | null = null;
-  if (parsed.videoData && typeof parsed.videoData === 'object') {
+  if (parsed.videoData && typeof parsed.videoData === 'object' && !Array.isArray(parsed.videoData)) {
     const vd = parsed.videoData as EnrichedVideoInfo;
-    if (typeof vd.videoId === 'string' && YOUTUBE_VIDEO_ID_REGEX.test(vd.videoId) && vd.links) {
-      videoData = vd;
+    if (
+      typeof vd.videoId === 'string' &&
+      YOUTUBE_VIDEO_ID_REGEX.test(vd.videoId) &&
+      typeof vd.title === 'string' &&
+      typeof vd.channelName === 'string' &&
+      vd.links &&
+      typeof vd.links === 'object' &&
+      Array.isArray(vd.videoFormats) &&
+      Array.isArray(vd.audioFormats) &&
+      (vd.streamNotice === null || typeof vd.streamNotice === 'string')
+    ) {
+      videoData = {
+        ...vd,
+        canonicalUrl: buildCanonicalYouTubeUrl(vd.videoId),
+        channelUrl: isSafeHttpUrl(vd.channelUrl) ? vd.channelUrl : null,
+        links: buildDownloadTargets(vd.videoId),
+        thumbnails: buildThumbnailOptions(vd.videoId),
+      };
     }
   }
 
@@ -404,10 +420,21 @@ export function loadLocalWorkspace(storage?: StorageLike): PersistedWorkspaceSta
         if (
           candidate.video &&
           typeof candidate.video.videoId === 'string' &&
-          YOUTUBE_VIDEO_ID_REGEX.test(candidate.video.videoId)
+          YOUTUBE_VIDEO_ID_REGEX.test(candidate.video.videoId) &&
+          typeof candidate.video.title === 'string' &&
+          typeof candidate.video.channelName === 'string' &&
+          candidate.video.links &&
+          typeof candidate.video.links === 'object'
         ) {
           batchItems.push({
-            video: candidate.video,
+            video: {
+              ...candidate.video,
+              canonicalUrl: buildCanonicalYouTubeUrl(candidate.video.videoId),
+              channelUrl: isSafeHttpUrl(candidate.video.channelUrl)
+                ? candidate.video.channelUrl
+                : null,
+              links: buildDownloadTargets(candidate.video.videoId),
+            },
             selected: Boolean(candidate.selected),
             metaStatus: candidate.metaStatus === 'error' ? 'error' : 'ready',
           });
@@ -416,10 +443,26 @@ export function loadLocalWorkspace(storage?: StorageLike): PersistedWorkspaceSta
     }
   }
 
-  const analysisData =
-    parsed.analysisData && typeof parsed.analysisData === 'object'
-      ? (parsed.analysisData as VideoDecisionAnalysis)
-      : null;
+  let analysisData: VideoDecisionAnalysis | null = null;
+  if (
+    parsed.analysisData &&
+    typeof parsed.analysisData === 'object' &&
+    !Array.isArray(parsed.analysisData)
+  ) {
+    const ad = parsed.analysisData as VideoDecisionAnalysis;
+    if (
+      typeof ad.category?.label === 'string' &&
+      typeof ad.category?.confidence === 'number' &&
+      typeof ad.recommendedFormat?.label === 'string' &&
+      typeof ad.recommendedFormat?.confidence === 'number' &&
+      typeof ad.isAudioFriendly?.verdict === 'string' &&
+      typeof ad.isAudioFriendly?.probability === 'number' &&
+      typeof ad.referenceDepth?.topLabel === 'string' &&
+      typeof ad.referenceDepth?.score === 'number'
+    ) {
+      analysisData = ad;
+    }
+  }
 
   return {
     inputMode,

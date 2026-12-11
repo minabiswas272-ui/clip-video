@@ -219,3 +219,92 @@ test('formatStorageBytes formats bytes, kilobytes, and megabytes cleanly', () =>
   assert.equal(formatStorageBytes(1536), '1.5 KB');
   assert.equal(formatStorageBytes(5 * 1024 * 1024), '5.00 MB');
 });
+
+test('loadLocalWorkspace strips tampered javascript: URLs and rebuilds trusted YouTube targets', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(
+    'clipvault:workspace:v1',
+    JSON.stringify({
+      inputMode: 'single',
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      batchText: '',
+      batchTitle: 'Queue',
+      batchNotice: null,
+      analysisData: null,
+      videoData: {
+        videoId: 'dQw4w9WgXcQ',
+        canonicalUrl: 'javascript:alert(1)',
+        title: 'Tampered Video',
+        channelName: 'Channel',
+        channelUrl: 'javascript:alert(2)',
+        links: {
+          thumbnailPreviewUrl: 'javascript:alert(3)',
+          thumbnailHdUrl: 'javascript:alert(4)',
+          server1Url: 'javascript:alert(5)',
+          server2Url: 'javascript:alert(6)',
+          cobaltUrl: 'javascript:alert(7)',
+        },
+        durationSeconds: 120,
+        viewCount: '1K views',
+        directStreamsAvailable: true,
+        streamNotice: null,
+        videoFormats: [],
+        audioFormats: [],
+        thumbnails: [
+          {
+            quality: 'maxres',
+            label: 'Bad',
+            dimensions: '1x1',
+            downloadUrl: 'javascript:alert(8)',
+            previewUrl: 'javascript:alert(9)',
+          },
+        ],
+        captionTracks: [],
+      },
+      batchItems: [
+        {
+          video: {
+            videoId: '9bZkp7q19f0',
+            canonicalUrl: 'javascript:alert(10)',
+            title: 'Tampered Batch',
+            channelName: 'Batch Channel',
+            channelUrl: 'data:text/html,<script>alert(1)</script>',
+            links: {
+              thumbnailPreviewUrl: 'javascript:alert(11)',
+              thumbnailHdUrl: 'javascript:alert(12)',
+              server1Url: 'javascript:alert(13)',
+              server2Url: 'javascript:alert(14)',
+              cobaltUrl: 'javascript:alert(15)',
+            },
+          },
+          selected: true,
+          metaStatus: 'ready',
+        },
+      ],
+    })
+  );
+
+  const loaded = loadLocalWorkspace(storage);
+  assert.ok(loaded.videoData);
+  assert.equal(loaded.videoData.canonicalUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+  assert.equal(loaded.videoData.channelUrl, null);
+  assert.equal(loaded.videoData.links.server1Url, 'https://www.ssyoutube.com/watch?v=dQw4w9WgXcQ');
+  assert.equal(loaded.videoData.links.cobaltUrl, 'https://cobalt.tools/');
+  assert.equal(
+    loaded.videoData.thumbnails[0].downloadUrl,
+    '/api/thumbnail?id=dQw4w9WgXcQ&quality=maxres'
+  );
+  assert.equal(
+    loaded.videoData.thumbnails[0].previewUrl,
+    'https://img.youtube.com/vi/dQw4w9WgXcQ/maxresdefault.jpg'
+  );
+
+  assert.equal(loaded.batchItems.length, 1);
+  assert.equal(loaded.batchItems[0].video.canonicalUrl, 'https://www.youtube.com/watch?v=9bZkp7q19f0');
+  assert.equal(loaded.batchItems[0].video.channelUrl, null);
+  assert.equal(
+    loaded.batchItems[0].video.links.server1Url,
+    'https://www.ssyoutube.com/watch?v=9bZkp7q19f0'
+  );
+});
+

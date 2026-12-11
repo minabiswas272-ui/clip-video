@@ -4,14 +4,26 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { ARGalleryModal } from './components/ARGalleryModal';
 import { BatchQueuePanel, type BatchQueueItem } from './components/BatchQueuePanel';
+import { DecisionStudioSection } from './components/DecisionStudioSection';
+import {
+  DocumentAnalyzerSection,
+  type DocumentDecisionHandoff,
+} from './components/DocumentAnalyzerSection';
+import { DownloadScheduleSection } from './components/DownloadScheduleSection';
 import { DownloadSpeedMonitor } from './components/DownloadSpeedMonitor';
 import { Header } from './components/Header';
 import { InfoSections } from './components/InfoSections';
+import { LinkVerifyPanel, type VerifyStatus } from './components/LinkVerifyPanel';
 import { LoadingSkeleton } from './components/LoadingSkeleton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SavedVideosSection } from './components/SavedVideosSection';
+import {
+  ScheduleDownloadModal,
+  type ScheduleSubmitPayload,
+} from './components/ScheduleDownloadModal';
 import { SubtitleDownloaderSection } from './components/SubtitleDownloaderSection';
 import { Toast } from './components/Toast';
+import { UniversalResultCard } from './components/UniversalResultCard';
 import { type FetchInputMode, UrlFetcherForm } from './components/UrlFetcherForm';
 import { type AnalysisStatus, VideoResultCard } from './components/VideoResultCard';
 import {
@@ -27,6 +39,7 @@ import {
   parseNoEmbedResponse,
   type VideoPreviewData,
 } from './lib/downloader';
+import { extractErrorMessage } from './lib/errorUtils';
 import { auth, logOut, signInWithGoogle } from './lib/firebase';
 import {
   bulkUpsertLocalSavedVideos,
@@ -55,6 +68,36 @@ import {
   subscribeToSavedVideos,
   syncUserProfile,
 } from './lib/savedVideos';
+import {
+  clampOffPeakConfig,
+  createScheduledDownloadItem,
+  formatScheduledTimeLabel,
+  selectNextDueJobs,
+  sortScheduledQueue,
+  type OffPeakWindowConfig,
+  type ScheduleDraftItem,
+  type ScheduledDownloadItem,
+} from './lib/downloadScheduler';
+import {
+  loadLocalScheduledDownloads,
+  loadOffPeakConfig,
+  mergeScheduledDownloadsWithCloud,
+  saveLocalScheduledDownloads,
+  saveOffPeakConfig,
+} from './lib/downloadSchedulerStorage';
+import {
+  deleteScheduledDownloadFromCloud,
+  saveScheduledDownloadToCloud,
+  subscribeToScheduledDownloads,
+  updateScheduledDownloadStatusInCloud,
+} from './lib/scheduledDownloadsFirestore';
+import { type LinkVerificationReport } from './lib/linkIntelligence';
+import {
+  buildUniversalApiDownloadUrl,
+  detectLinkPlatform,
+  normalizeUserUrl,
+  type UniversalLinkInfo,
+} from './lib/universalLink';
 import { type VideoDecisionAnalysis } from './lib/videoDecisions';
 import { buildCanonicalYouTubeUrl, parseYouTubeUrl } from './lib/youtube';
 
@@ -73,6 +116,7 @@ export default function App() {
   const [videoData, setVideoData] = useState<EnrichedVideoInfo | null>(
     initialWorkspace.videoData
   );
+  const [universalLinkData, setUniversalLinkData] = useState<UniversalLinkInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isAROpen, setIsAROpen] = useState(false);
@@ -110,15 +154,46 @@ export default function App() {
   );
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
+  const [scheduledJobs, setScheduledJobs] = useState<ScheduledDownloadItem[]>(() =>
+    loadLocalScheduledDownloads()
+  );
+  const [offPeakConfig, setOffPeakConfig] = useState<OffPeakWindowConfig>(() =>
+    loadOffPeakConfig()
+  );
+  const [scheduleSyncError, setScheduleSyncError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
+  const [scheduleDrafts, setScheduleDrafts] = useState<ScheduleDraftItem[]>([]);
+  const [editingScheduleJob, setEditingScheduleJob] = useState<ScheduledDownloadItem | null>(null);
+
+  const [verifyStatus, setVerifyStatus] = useState<VerifyStatus>('idle');
+  const [verifyReport, setVerifyReport] = useState<LinkVerificationReport | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [decisionHandoff, setDecisionHandoff] = useState<DocumentDecisionHandoff | null>(null);
+
   const inputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
+  const verifyAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const triggeredJobIdsRef = useRef<Set<string>>(new Set());
 
   const parsedInfo = useMemo(() => parseYouTubeUrl(url), [url]);
+  const detectedUniversalLabel = useMemo(() => {
+    if (parsedInfo) return null;
+    const normalized = normalizeUserUrl(url);
+    if (!normalized) return null;
+    const platform = detectLinkPlatform(normalized);
+    try {
+      const host = new URL(normalized).hostname.replace(/^www\./, '');
+      return { platform: platform.name, host };
+    } catch {
+      return null;
+    }
+  }, [url, parsedInfo]);
   const batchSummary = useMemo(() => parseBatchYouTubeInput(batchText), [batchText]);
 
   const isCurrentVideoSaved = useMemo(() => {
@@ -176,7 +251,7 @@ export default function App() {
         setHistoryError(null);
       },
       (message) => {
-        setHistoryError(message);
+        setHistoryError(extractErrorMessage(message, 'Unable to sync saved videos with cloud.'));
       }
     );
 
@@ -184,10 +259,158 @@ export default function App() {
   }, [authReady, user?.uid]);
 
   useEffect(() => {
+    if (!authReady || !user?.uid) {
+      setScheduledJobs(loadLocalScheduledDownloads());
+      setScheduleSyncError(null);
+      return;
+    }
+
+    const unsubscribe = subscribeToScheduledDownloads(
+      user.uid,
+      (cloudItems) => {
+        const merged = mergeScheduledDownloadsWithCloud(
+          loadLocalScheduledDownloads(),
+          cloudItems
+        );
+        setScheduledJobs(merged);
+        setScheduleSyncError(null);
+      },
+      (message) => {
+        setScheduleSyncError(
+          extractErrorMessage(message, 'Unable to sync scheduled downloads with cloud.')
+        );
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, user?.uid]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const activeScheduledCount = useMemo(
+    () =>
+      scheduledJobs.filter(
+        (job) => job.status === 'scheduled' || job.status === 'downloading'
+      ).length,
+    [scheduledJobs]
+  );
+
+  function executeScheduledJob(job: ScheduledDownloadItem) {
+    if (triggeredJobIdsRef.current.has(job.id)) {
+      return;
+    }
+    triggeredJobIdsRef.current.add(job.id);
+
+    const startedAt = Date.now();
+    setScheduledJobs((prev) =>
+      saveLocalScheduledDownloads(
+        prev.map((item) =>
+          item.id === job.id
+            ? {
+                ...item,
+                status: 'downloading',
+                startedAtMs: startedAt,
+                updatedAtMs: startedAt,
+                errorMessage: undefined,
+              }
+            : item
+        )
+      )
+    );
+
+    if (user?.uid) {
+      void updateScheduledDownloadStatusInCloud(user.uid, job.id, 'downloading').catch(() => {
+        // Local execution continues smoothly
+      });
+    }
+
+    setActiveDownloadLabel(`${job.title} (${job.formatLabel})`);
+    showToast(`Starting scheduled download: ${job.title}`);
+
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = job.downloadUrl;
+      anchor.download = '';
+      anchor.rel = 'noopener noreferrer';
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+
+      window.setTimeout(() => {
+        const completedAt = Date.now();
+        setScheduledJobs((prev) =>
+          saveLocalScheduledDownloads(
+            prev.map((item) =>
+              item.id === job.id
+                ? {
+                    ...item,
+                    status: 'completed',
+                    completedAtMs: completedAt,
+                    updatedAtMs: completedAt,
+                  }
+                : item
+            )
+          )
+        );
+        if (user?.uid) {
+          void updateScheduledDownloadStatusInCloud(user.uid, job.id, 'completed').catch(() => {
+            // Local update already succeeded
+          });
+        }
+      }, 1500);
+    } catch (error) {
+      const failedAt = Date.now();
+      const message = extractErrorMessage(error, 'Browser blocked automatic download trigger.');
+      triggeredJobIdsRef.current.delete(job.id);
+      setScheduledJobs((prev) =>
+        saveLocalScheduledDownloads(
+          prev.map((item) =>
+            item.id === job.id
+              ? {
+                  ...item,
+                  status: 'failed',
+                  updatedAtMs: failedAt,
+                  errorMessage: message,
+                }
+              : item
+          )
+        )
+      );
+      if (user?.uid) {
+        void updateScheduledDownloadStatusInCloud(user.uid, job.id, 'failed').catch(() => {
+          // Local update already succeeded
+        });
+      }
+    }
+  }
+
+  useEffect(() => {
+    const dueJobs = selectNextDueJobs(scheduledJobs, nowMs, offPeakConfig);
+    if (dueJobs.length === 0) return;
+
+    dueJobs.forEach((job, index) => {
+      if (index === 0) {
+        executeScheduledJob(job);
+      } else {
+        window.setTimeout(() => {
+          executeScheduledJob(job);
+        }, index * offPeakConfig.staggerSeconds * 1000);
+      }
+    });
+  }, [nowMs, scheduledJobs, offPeakConfig]);
+
+  useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
       batchAbortRef.current?.abort();
       analysisAbortRef.current?.abort();
+      verifyAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -198,7 +421,7 @@ export default function App() {
   }, []);
 
   function showToast(message: string) {
-    setToastMessage(message);
+    setToastMessage(extractErrorMessage(message, 'Action completed.'));
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
@@ -239,8 +462,9 @@ export default function App() {
     const trimmed = targetUrl.trim();
     if (!trimmed) {
       setStatus('error');
-      setErrorMessage('Please paste a YouTube watch, youtu.be, or Shorts link first.');
+      setErrorMessage('Please paste any video, audio, social media, or direct file link first.');
       setVideoData(null);
+      setUniversalLinkData(null);
       inputRef.current?.focus();
       return;
     }
@@ -251,17 +475,21 @@ export default function App() {
       setUrl('');
       setStatus('idle');
       setErrorMessage(null);
+      setUniversalLinkData(null);
       void fetchBatchQueue(trimmed);
       return;
     }
 
     const parsed = parseYouTubeUrl(trimmed);
-    if (!parsed) {
+    const normalizedUniversal = !parsed ? normalizeUserUrl(trimmed) : null;
+
+    if (!parsed && !normalizedUniversal) {
       setStatus('error');
       setErrorMessage(
-        'Invalid YouTube URL. Supported links include youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., and playlist?list=...'
+        'Please enter a valid web link (for example: youtube.com/..., tiktok.com/..., vimeo.com/..., or a direct .mp4 / .mp3 / .pdf URL).'
       );
       setVideoData(null);
+      setUniversalLinkData(null);
       return;
     }
 
@@ -276,6 +504,56 @@ export default function App() {
     setAnalysisData(null);
     setAnalysisError(null);
 
+    // Route any non-YouTube URL to the universal link inspector & downloader
+    if (!parsed && normalizedUniversal) {
+      setVideoData(null);
+      try {
+        const response = await fetch(
+          `/api/universal-inspect?url=${encodeURIComponent(normalizedUniversal)}`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+          }
+        );
+        const payload = (await response.json().catch(() => null)) as {
+          link?: UniversalLinkInfo;
+          error?: unknown;
+        } | null;
+
+        if (response.ok && payload?.link) {
+          setUniversalLinkData(payload.link);
+          setStatus('success');
+          return;
+        }
+
+        setStatus('error');
+        setUniversalLinkData(null);
+        setErrorMessage(
+          extractErrorMessage(
+            payload?.error ?? payload,
+            `Could not inspect this link (status ${response.status}). Please verify the URL is publicly accessible.`
+          )
+        );
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          return;
+        }
+        setStatus('error');
+        setUniversalLinkData(null);
+        setErrorMessage(
+          extractErrorMessage(
+            error,
+            'Unable to inspect this link right now. Please check the URL and try again.'
+          )
+        );
+      }
+      return;
+    }
+
+    setUniversalLinkData(null);
+    if (!parsed) return;
+
     try {
       const response = await fetch(`/api/video-info?id=${encodeURIComponent(parsed.videoId)}`, {
         method: 'GET',
@@ -285,7 +563,7 @@ export default function App() {
 
       const payload = (await response.json().catch(() => null)) as {
         video?: EnrichedVideoInfo;
-        error?: string;
+        error?: unknown;
       } | null;
 
       if (response.ok && payload?.video) {
@@ -314,20 +592,23 @@ export default function App() {
 
       setStatus('error');
       setErrorMessage(
-        payload?.error ||
+        extractErrorMessage(
+          payload?.error ?? payload,
           `Could not fetch video details (status ${response.status}). Please verify the link and try again.`
+        )
       );
       setVideoData(null);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         return;
       }
-      const message =
-        error instanceof Error && error.message
-          ? error.message
-          : 'Unable to load video metadata. Please check your connection and try again.';
       setStatus('error');
-      setErrorMessage(message);
+      setErrorMessage(
+        extractErrorMessage(
+          error,
+          'Unable to load video metadata. Please check your connection and try again.'
+        )
+      );
       setVideoData(null);
     }
   }
@@ -401,11 +682,16 @@ export default function App() {
             );
             const payload = (await response.json().catch(() => null)) as {
               playlist?: PlaylistFeedResult;
-              error?: string;
+              error?: unknown;
             } | null;
 
             if (!response.ok || !payload?.playlist) {
-              throw new Error(payload?.error || `Playlist ${pl.playlistId} could not be loaded.`);
+              throw new Error(
+                extractErrorMessage(
+                  payload?.error ?? payload,
+                  `Playlist ${pl.playlistId} could not be loaded.`
+                )
+              );
             }
             return payload.playlist;
           })
@@ -431,8 +717,7 @@ export default function App() {
               }
             }
           } else {
-            firstPlaylistError =
-              result.reason instanceof Error ? result.reason.message : 'Playlist load failed.';
+            firstPlaylistError = extractErrorMessage(result.reason, 'Playlist load failed.');
           }
         }
 
@@ -527,9 +812,7 @@ export default function App() {
       setBatchStatus('error');
       setBatchItems([]);
       setBatchError(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Unable to fetch the batch queue. Please try again.'
+        extractErrorMessage(error, 'Unable to fetch the batch queue. Please try again.')
       );
     }
   }
@@ -572,7 +855,7 @@ export default function App() {
     setUrl(nextUrl);
     if (status === 'error') {
       setErrorMessage(null);
-      setStatus(videoData ? 'success' : 'idle');
+      setStatus(videoData || universalLinkData ? 'success' : 'idle');
     }
   }
 
@@ -617,7 +900,7 @@ export default function App() {
         }
         setUrl(pasted);
         setErrorMessage(null);
-        if (parseYouTubeUrl(pasted)) {
+        if (parseYouTubeUrl(pasted) || normalizeUserUrl(pasted)) {
           void fetchVideoMetadata(pasted);
         }
         return;
@@ -780,6 +1063,204 @@ export default function App() {
     setBatchStatus('idle');
   }
 
+  function handleOpenScheduleDraft(draft: ScheduleDraftItem) {
+    setEditingScheduleJob(null);
+    setScheduleDrafts([draft]);
+    setIsScheduleModalOpen(true);
+  }
+
+  function handleOpenBatchSchedule(selected: VideoPreviewData[]) {
+    if (selected.length === 0) return;
+    const drafts: ScheduleDraftItem[] = selected.map((video) => ({
+      title: video.title,
+      sourceUrl: video.canonicalUrl,
+      downloadUrl: buildApiDownloadUrl(video.videoId, 'mp4-1080'),
+      formatLabel: '1080p Full HD MP4',
+      platformName: 'YouTube',
+      estimatedSizeLabel: '~260 MB',
+    }));
+    setEditingScheduleJob(null);
+    setScheduleDrafts(drafts);
+    setIsScheduleModalOpen(true);
+  }
+
+  function handleOpenManualSchedule() {
+    setEditingScheduleJob(null);
+    setScheduleDrafts([]);
+    setIsScheduleModalOpen(true);
+  }
+
+  function handleRescheduleJob(job: ScheduledDownloadItem) {
+    setScheduleDrafts([]);
+    setEditingScheduleJob(job);
+    setIsScheduleModalOpen(true);
+  }
+
+  function handleConfirmSchedule(payload: ScheduleSubmitPayload) {
+    const now = Date.now();
+
+    if (payload.editingJobId) {
+      triggeredJobIdsRef.current.delete(payload.editingJobId);
+      let updatedTarget: ScheduledDownloadItem | null = null;
+      setScheduledJobs((prev) =>
+        saveLocalScheduledDownloads(
+          prev.map((item) => {
+            if (item.id !== payload.editingJobId) return item;
+            updatedTarget = {
+              ...item,
+              scheduledForMs: payload.scheduledForMs,
+              offPeakPreset: payload.offPeakPreset,
+              priority: payload.priority,
+              status: 'scheduled',
+              updatedAtMs: now,
+              errorMessage: undefined,
+            };
+            return updatedTarget;
+          })
+        )
+      );
+
+      if (user && updatedTarget) {
+        void saveScheduledDownloadToCloud(user, updatedTarget).catch(() => {
+          // Local update already persisted
+        });
+      }
+
+      showToast(`Rescheduled for ${formatScheduledTimeLabel(payload.scheduledForMs, now)}`);
+      return;
+    }
+
+    const ownerId = user?.uid ?? 'local_device';
+    const createdJobs: ScheduledDownloadItem[] = [];
+    payload.drafts.forEach((draft, idx) => {
+      const staggeredStart =
+        payload.scheduledForMs + idx * offPeakConfig.staggerSeconds * 1000;
+      const job = createScheduledDownloadItem({
+        draft,
+        ownerId,
+        scheduledForMs: staggeredStart,
+        offPeakPreset: payload.offPeakPreset,
+        priority: payload.priority,
+        nowMs: now + idx,
+      });
+      createdJobs.push(job);
+    });
+
+    setScheduledJobs((prev) =>
+      saveLocalScheduledDownloads(sortScheduledQueue([...createdJobs, ...prev]))
+    );
+
+    if (user) {
+      void Promise.allSettled(
+        createdJobs.map((job) => saveScheduledDownloadToCloud(user, job))
+      );
+    }
+
+    const labelTime = formatScheduledTimeLabel(payload.scheduledForMs, now);
+    showToast(
+      createdJobs.length === 1
+        ? `Queued "${createdJobs[0].title}" for ${labelTime}`
+        : `Queued ${createdJobs.length} downloads starting ${labelTime}`
+    );
+  }
+
+  function handleTogglePauseScheduledJob(job: ScheduledDownloadItem) {
+    const nextStatus = job.status === 'paused' ? 'scheduled' : 'paused';
+    const now = Date.now();
+    if (nextStatus === 'scheduled') {
+      triggeredJobIdsRef.current.delete(job.id);
+    }
+    setScheduledJobs((prev) =>
+      saveLocalScheduledDownloads(
+        prev.map((item) =>
+          item.id === job.id ? { ...item, status: nextStatus, updatedAtMs: now } : item
+        )
+      )
+    );
+    if (user?.uid) {
+      void updateScheduledDownloadStatusInCloud(user.uid, job.id, nextStatus).catch(() => {
+        // Local persistence already updated
+      });
+    }
+    showToast(nextStatus === 'paused' ? `Paused "${job.title}"` : `Resumed "${job.title}"`);
+  }
+
+  function handleRemoveScheduledJob(jobId: string) {
+    triggeredJobIdsRef.current.delete(jobId);
+    setScheduledJobs((prev) =>
+      saveLocalScheduledDownloads(prev.filter((item) => item.id !== jobId))
+    );
+    if (user?.uid) {
+      void deleteScheduledDownloadFromCloud(user.uid, jobId).catch(() => {
+        // Local persistence already updated
+      });
+    }
+    showToast('Removed item from off-peak schedule');
+  }
+
+  function handlePauseAllScheduled() {
+    const now = Date.now();
+    const affectedIds: string[] = [];
+    setScheduledJobs((prev) =>
+      saveLocalScheduledDownloads(
+        prev.map((item) => {
+          if (item.status !== 'scheduled') return item;
+          affectedIds.push(item.id);
+          return { ...item, status: 'paused', updatedAtMs: now };
+        })
+      )
+    );
+    if (user?.uid && affectedIds.length > 0) {
+      void Promise.allSettled(
+        affectedIds.map((id) => updateScheduledDownloadStatusInCloud(user.uid, id, 'paused'))
+      );
+    }
+    showToast('Paused all scheduled downloads');
+  }
+
+  function handleResumeAllScheduled() {
+    const now = Date.now();
+    const affectedIds: string[] = [];
+    setScheduledJobs((prev) =>
+      saveLocalScheduledDownloads(
+        prev.map((item) => {
+          if (item.status !== 'paused') return item;
+          affectedIds.push(item.id);
+          triggeredJobIdsRef.current.delete(item.id);
+          return { ...item, status: 'scheduled', updatedAtMs: now };
+        })
+      )
+    );
+    if (user?.uid && affectedIds.length > 0) {
+      void Promise.allSettled(
+        affectedIds.map((id) => updateScheduledDownloadStatusInCloud(user.uid, id, 'scheduled'))
+      );
+    }
+    showToast('Resumed all paused downloads');
+  }
+
+  function handleClearCompletedScheduled() {
+    const completedIds = scheduledJobs
+      .filter((item) => item.status === 'completed' || item.status === 'canceled')
+      .map((item) => item.id);
+    if (completedIds.length === 0) return;
+
+    const removeSet = new Set(completedIds);
+    setScheduledJobs((prev) =>
+      saveLocalScheduledDownloads(prev.filter((item) => !removeSet.has(item.id)))
+    );
+    if (user?.uid) {
+      void Promise.allSettled(
+        completedIds.map((id) => deleteScheduledDownloadFromCloud(user.uid, id))
+      );
+    }
+    showToast('Cleared triggered downloads from schedule');
+  }
+
+  function handleUpdateOffPeakConfig(patch: Partial<OffPeakWindowConfig>) {
+    setOffPeakConfig((prev) => saveOffPeakConfig(clampOffPeakConfig({ ...prev, ...patch })));
+  }
+
   async function handleRemoveHistoryItem(videoId: string) {
     try {
       const nextLocal = removeLocalSavedVideo(videoId);
@@ -842,15 +1323,17 @@ export default function App() {
 
       const payload = (await response.json().catch(() => null)) as {
         analysis?: VideoDecisionAnalysis;
-        error?: string;
+        error?: unknown;
       } | null;
 
       if (!response.ok || !payload?.analysis) {
         setAnalysisStatus('error');
         setAnalysisData(null);
         setAnalysisError(
-          payload?.error ||
+          extractErrorMessage(
+            payload?.error ?? payload,
             `Could not evaluate video (status ${response.status}). Please try again.`
+          )
         );
         return;
       }
@@ -861,14 +1344,122 @@ export default function App() {
       if (error instanceof DOMException && error.name === 'AbortError') {
         return;
       }
-      const message =
-        error instanceof Error && error.message
-          ? error.message
-          : 'Unable to reach the evaluation endpoint. Please try again.';
       setAnalysisStatus('error');
       setAnalysisData(null);
-      setAnalysisError(message);
+      setAnalysisError(
+        extractErrorMessage(error, 'Unable to reach the evaluation endpoint. Please try again.')
+      );
     }
+  }
+
+  async function handleVerifyLink(overrideUrl?: string) {
+    const target = (overrideUrl ?? url).trim();
+    if (!target) {
+      setVerifyStatus('error');
+      setVerifyReport(null);
+      setVerifyError('Paste any link in the input box above first to run Link Verify Intelligence.');
+      inputRef.current?.focus();
+      return;
+    }
+
+    verifyAbortRef.current?.abort();
+    const controller = new AbortController();
+    verifyAbortRef.current = controller;
+
+    setVerifyStatus('loading');
+    setVerifyError(null);
+
+    try {
+      const response = await fetch('/api/verify-link', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ url: target }),
+        signal: controller.signal,
+      });
+
+      const payload = (await response.json().catch(() => null)) as {
+        report?: LinkVerificationReport;
+        error?: unknown;
+      } | null;
+
+      if (!response.ok || !payload?.report) {
+        setVerifyStatus('error');
+        setVerifyReport(null);
+        setVerifyError(
+          extractErrorMessage(
+            payload?.error ?? payload,
+            `Could not verify this link (status ${response.status}).`
+          )
+        );
+        return;
+      }
+
+      setVerifyReport(payload.report);
+      setVerifyStatus('success');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+      setVerifyStatus('error');
+      setVerifyReport(null);
+      setVerifyError(
+        extractErrorMessage(error, 'Unable to reach Link Verify Intelligence. Please try again.')
+      );
+    }
+  }
+
+  function handleDismissVerifyPanel() {
+    verifyAbortRef.current?.abort();
+    setVerifyStatus('idle');
+    setVerifyReport(null);
+    setVerifyError(null);
+  }
+
+  function handleProceedFromVerifiedLink(finalUrl: string) {
+    setUrl(finalUrl);
+    void fetchVideoMetadata(finalUrl);
+  }
+
+  function handleInspectUrlFromDocument(extractedUrl: string) {
+    setInputMode('single');
+    setUrl(extractedUrl);
+    void fetchVideoMetadata(extractedUrl);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleSendDocToDecisions(payload: DocumentDecisionHandoff) {
+    setDecisionHandoff(payload);
+    showToast(`Loaded "${payload.label}" into Sort, Score & Decide`);
+    document.getElementById('decision-scorer')?.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function handleScheduleFromVerifiedReport(report: LinkVerificationReport) {
+    const ytParsed = parseYouTubeUrl(report.finalUrl);
+    const draft: ScheduleDraftItem = ytParsed
+      ? {
+          title: report.pageTitle || `YouTube Video (${ytParsed.videoId})`,
+          sourceUrl: ytParsed.canonicalUrl,
+          downloadUrl: buildApiDownloadUrl(ytParsed.videoId, 'mp4-1080'),
+          formatLabel: '1080p Full HD MP4',
+          platformName: 'YouTube',
+          estimatedSizeLabel: report.contentSizeLabel || '~260 MB',
+        }
+      : {
+          title: report.pageTitle || report.filename || report.hostname,
+          sourceUrl: report.finalUrl,
+          downloadUrl: buildUniversalApiDownloadUrl(
+            report.finalUrl,
+            report.filename ?? undefined,
+            'original'
+          ),
+          formatLabel: report.contentType || 'Original File',
+          platformName: report.platformName,
+          estimatedSizeLabel: report.contentSizeLabel || undefined,
+        };
+    handleOpenScheduleDraft(draft);
   }
 
   function handleClear() {
@@ -885,14 +1476,19 @@ export default function App() {
 
     abortControllerRef.current?.abort();
     analysisAbortRef.current?.abort();
+    verifyAbortRef.current?.abort();
     setUrl('');
     setStatus('idle');
     setErrorMessage(null);
     setVideoData(null);
+    setUniversalLinkData(null);
     setCopied(false);
     setAnalysisStatus('idle');
     setAnalysisData(null);
     setAnalysisError(null);
+    setVerifyStatus('idle');
+    setVerifyReport(null);
+    setVerifyError(null);
     inputRef.current?.focus();
   }
 
@@ -900,6 +1496,7 @@ export default function App() {
   const activeLoading = inputMode === 'batch' ? batchStatus === 'loading' : status === 'loading';
   const showEmptyIdle =
     status === 'idle' &&
+    verifyStatus === 'idle' &&
     batchItems.length === 0 &&
     !activeLoading &&
     !activeError;
@@ -910,6 +1507,7 @@ export default function App() {
         <Header
           authReady={authReady}
           user={user}
+          scheduledCount={activeScheduledCount}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
           onOpenAR={() => setIsAROpen(true)}
@@ -919,10 +1517,10 @@ export default function App() {
           <section id="downloader" className="space-y-8 scroll-mt-24">
             <div className="space-y-3 max-w-2xl">
               <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white text-balance">
-                Download YouTube Videos, Audio &amp; Thumbnails
+                Download Videos, Audio &amp; Files from Any Link
               </h1>
               <p className="text-sm sm:text-base text-[#94A3B8] leading-relaxed">
-                Paste a single watch link, <span className="font-mono text-[#E2E8F0]">youtu.be</span> URL, Shorts link, or switch to Batch &amp; Playlist to fetch and manage multiple downloads at once.
+                Paste any YouTube, TikTok, Instagram, Reddit, Vimeo, X, Google Drive, Dropbox, direct media (<span className="font-mono text-[#E2E8F0]">.mp4 / .mp3 / .pdf</span>), or webpage URL to inspect and download instantly.
               </p>
             </div>
 
@@ -931,8 +1529,10 @@ export default function App() {
               url={url}
               batchText={batchText}
               parsedInfo={parsedInfo}
+              detectedUniversalLabel={detectedUniversalLabel}
               batchSummary={batchSummary}
               isLoading={activeLoading}
+              isVerifying={verifyStatus === 'loading'}
               copied={copied}
               inputRef={inputRef}
               textareaRef={textareaRef}
@@ -940,10 +1540,23 @@ export default function App() {
               onUrlChange={handleUrlChange}
               onBatchTextChange={handleBatchTextChange}
               onSubmit={handleSubmit}
+              onVerifyLink={() => void handleVerifyLink()}
               onPaste={() => void handlePaste()}
               onCopyLink={() => void handleCopyLink()}
               onClear={handleClear}
             />
+
+            {inputMode === 'single' && verifyStatus !== 'idle' && (
+              <LinkVerifyPanel
+                status={verifyStatus}
+                report={verifyReport}
+                error={verifyError}
+                onRetry={() => void handleVerifyLink()}
+                onDismiss={handleDismissVerifyPanel}
+                onProceedToDownload={handleProceedFromVerifiedLink}
+                onScheduleVerified={handleScheduleFromVerifiedReport}
+              />
+            )}
 
             <AnimatePresence mode="wait">
               {activeLoading && (
@@ -975,7 +1588,7 @@ export default function App() {
                     />
                     <div className="space-y-1">
                       <p className="text-sm font-semibold text-white">
-                        {inputMode === 'batch' ? 'Unable to load batch queue' : 'Unable to load video'}
+                        {inputMode === 'batch' ? 'Unable to load batch queue' : 'Unable to load link'}
                       </p>
                       <p className="text-sm text-[#CBD5E1] leading-relaxed">
                         {activeError}
@@ -983,7 +1596,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {((inputMode === 'single' && parsedInfo) ||
+                  {((inputMode === 'single' && (parsedInfo || Boolean(detectedUniversalLabel))) ||
                     (inputMode === 'batch' && batchText.trim().length > 0)) && (
                     <button
                       type="button"
@@ -1014,6 +1627,17 @@ export default function App() {
                   onAnalyze={(v) => void handleAnalyzeVideo(v)}
                   onDownloadStart={handleDownloadStart}
                   onCobaltDownload={handleCobaltDownload}
+                  onScheduleDownload={handleOpenScheduleDraft}
+                />
+              )}
+
+              {status === 'success' && !videoData && universalLinkData && (
+                <UniversalResultCard
+                  key={universalLinkData.resolvedUrl}
+                  link={universalLinkData}
+                  onDownloadStart={(label) => handleDownloadStart(label)}
+                  onCobaltDownload={handleCobaltDownload}
+                  onScheduleDownload={handleOpenScheduleDraft}
                 />
               )}
 
@@ -1027,10 +1651,10 @@ export default function App() {
                   className="border border-dashed border-[#232D3F] rounded-xl p-6 sm:p-8 text-center space-y-2"
                 >
                   <p className="text-sm font-medium text-[#E2E8F0]">
-                    Ready to download YouTube videos, audio &amp; thumbnails
+                    Ready to download videos, audio, images &amp; files from any link
                   </p>
                   <p className="text-xs sm:text-sm text-[#94A3B8] max-w-md mx-auto">
-                    Paste a single link above or switch to Batch &amp; Playlist to resolve HD MP4, MP3, M4A, and thumbnail downloads at once.
+                    Paste a YouTube video, social media link, or direct file URL above — or switch to Batch &amp; Playlist to queue multiple links at once.
                   </p>
                 </motion.div>
               )}
@@ -1050,12 +1674,42 @@ export default function App() {
                 onCopySelectedLinks={(sel) => void handleCopySelectedBatchLinks(sel)}
                 onExportSelectedTxt={handleExportSelectedTxt}
                 onSaveSelected={(sel) => void handleBulkSaveSelected(sel)}
+                onScheduleSelected={handleOpenBatchSchedule}
                 onDownloadStart={handleDownloadStart}
                 onCobaltDownload={handleCobaltDownload}
                 onClearQueue={handleClearBatchQueue}
               />
             )}
           </section>
+
+          <DocumentAnalyzerSection
+            onInspectUrlInDownloader={handleInspectUrlFromDocument}
+            onSendToDecisionStudio={handleSendDocToDecisions}
+          />
+
+          <DecisionStudioSection
+            activeVideo={videoData}
+            savedVideos={savedVideos}
+            incomingHandoff={decisionHandoff}
+            onConsumedHandoff={() => setDecisionHandoff(null)}
+          />
+
+          <DownloadScheduleSection
+            items={scheduledJobs}
+            offPeakConfig={offPeakConfig}
+            nowMs={nowMs}
+            isSignedIn={Boolean(user)}
+            syncError={scheduleSyncError}
+            onUpdateConfig={handleUpdateOffPeakConfig}
+            onOpenManualSchedule={handleOpenManualSchedule}
+            onRunNow={executeScheduledJob}
+            onTogglePause={handleTogglePauseScheduledJob}
+            onReschedule={handleRescheduleJob}
+            onRemoveJob={handleRemoveScheduledJob}
+            onPauseAll={handlePauseAllScheduled}
+            onResumeAll={handleResumeAllScheduled}
+            onClearCompleted={handleClearCompletedScheduled}
+          />
 
           <SubtitleDownloaderSection
             activeVideo={videoData}
@@ -1096,6 +1750,18 @@ export default function App() {
           onClose={() => setIsAROpen(false)}
           savedVideos={savedVideos}
           onSelectVideo={handleSelectHistoryVideo}
+        />
+        <ScheduleDownloadModal
+          isOpen={isScheduleModalOpen}
+          onClose={() => {
+            setIsScheduleModalOpen(false);
+            setEditingScheduleJob(null);
+            setScheduleDrafts([]);
+          }}
+          drafts={scheduleDrafts}
+          editingJob={editingScheduleJob}
+          offPeakConfig={offPeakConfig}
+          onConfirm={handleConfirmSchedule}
         />
       </div>
     </MotionConfig>

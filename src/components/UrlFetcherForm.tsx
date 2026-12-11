@@ -6,6 +6,7 @@ import {
   Link2,
   ListVideo,
   Loader2,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { type FormEvent, type RefObject } from 'react';
@@ -19,8 +20,10 @@ interface UrlFetcherFormProps {
   url: string;
   batchText: string;
   parsedInfo: ParsedYouTubeUrl | null;
+  detectedUniversalLabel?: { platform: string; host: string } | null;
   batchSummary: BatchParseResult;
   isLoading: boolean;
+  isVerifying?: boolean;
   copied: boolean;
   inputRef: RefObject<HTMLInputElement | null>;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -28,6 +31,7 @@ interface UrlFetcherFormProps {
   onUrlChange: (value: string) => void;
   onBatchTextChange: (value: string) => void;
   onSubmit: (e: FormEvent<HTMLFormElement>) => void;
+  onVerifyLink?: () => void;
   onPaste: () => void;
   onCopyLink: () => void;
   onClear: () => void;
@@ -46,8 +50,10 @@ export function UrlFetcherForm({
   url,
   batchText,
   parsedInfo,
+  detectedUniversalLabel = null,
   batchSummary,
   isLoading,
+  isVerifying = false,
   copied,
   inputRef,
   textareaRef,
@@ -55,6 +61,7 @@ export function UrlFetcherForm({
   onUrlChange,
   onBatchTextChange,
   onSubmit,
+  onVerifyLink,
   onPaste,
   onCopyLink,
   onClear,
@@ -117,6 +124,16 @@ export function UrlFetcherForm({
             </div>
           )}
 
+          {mode === 'single' && !parsedInfo && detectedUniversalLabel && (
+            <div className="hidden sm:flex items-center gap-2 text-xs text-[#94A3B8]">
+              <span className="text-[#F87171] font-medium">{detectedUniversalLabel.platform}</span>
+              <span aria-hidden="true">·</span>
+              <code className="font-mono text-[#E2E8F0] truncate max-w-[200px]">
+                {detectedUniversalLabel.host}
+              </code>
+            </div>
+          )}
+
           {mode === 'batch' && hasBatchText && (
             <div className="flex items-center gap-2 text-xs text-[#94A3B8] tabular-nums">
               {batchSummary.playlists.length > 0 && (
@@ -148,11 +165,11 @@ export function UrlFetcherForm({
                 htmlFor="youtube-url-input"
                 className="block text-sm font-medium text-[#CBD5E1]"
               >
-                YouTube Video or Shorts URL
+                Paste Any Link (YouTube, Social Media, or Direct File URL)
               </label>
 
-              <div className="flex flex-col sm:flex-row gap-3">
-                <div className="relative flex-1">
+              <div className="flex flex-col md:flex-row gap-3">
+                <div className="relative flex-1 min-w-0">
                   <div className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-[#64748B]">
                     <Link2 className="w-4 h-4" aria-hidden="true" />
                   </div>
@@ -165,36 +182,57 @@ export function UrlFetcherForm({
                     spellCheck={false}
                     value={url}
                     onChange={(e) => onUrlChange(e.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
+                    placeholder="https://youtube.com/..., tiktok.com/..., reddit.com/..., or any .mp4 / .mp3 / .pdf URL"
                     aria-describedby="url-input-hint"
                     className="w-full min-h-[46px] pl-10 pr-4 py-2.5 bg-[#0B0F17] border border-[#263147] rounded-lg text-sm sm:text-base text-white placeholder:text-[#64748B] focus:outline-none focus:border-[#EF4444] focus:ring-1 focus:ring-[#EF4444] transition-colors duration-150"
                   />
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={onPaste}
-                    className="inline-flex items-center justify-center gap-2 min-h-[46px] px-4 py-2.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-sm font-medium text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3.5 py-2.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-sm font-medium text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
                   >
                     <ClipboardPaste className="w-4 h-4 text-[#94A3B8]" aria-hidden="true" />
                     <span>Paste</span>
                   </button>
 
+                  {onVerifyLink && (
+                    <button
+                      type="button"
+                      onClick={onVerifyLink}
+                      disabled={isVerifying}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-2.5 bg-[#161E2E] hover:bg-[#1E293D] disabled:opacity-60 border border-[#263147] hover:border-[#3B4B6B] text-sm font-semibold text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                    >
+                      {isVerifying ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin text-[#F87171]" aria-hidden="true" />
+                          <span>Verifying...</span>
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck className="w-4 h-4 text-[#22C55E]" aria-hidden="true" />
+                          <span>Verify Link</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+
                   <button
                     type="submit"
                     disabled={isLoading}
-                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[46px] px-6 py-2.5 bg-[#DC2626] hover:bg-[#EF4444] disabled:bg-[#7F1D1D] disabled:text-[#FCA5A5] text-white text-sm font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] focus-visible:ring-offset-2 focus-visible:ring-offset-[#111827]"
+                    className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[46px] px-5 py-2.5 bg-[#DC2626] hover:bg-[#EF4444] disabled:bg-[#7F1D1D] disabled:text-[#FCA5A5] text-white text-sm font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] focus-visible:ring-offset-2 focus-visible:ring-offset-[#111827]"
                   >
                     {isLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                        <span>Loading...</span>
+                        <span>Inspecting...</span>
                       </>
                     ) : (
                       <>
                         <Download className="w-4 h-4" aria-hidden="true" />
-                        <span>Get Video</span>
+                        <span>Get Download</span>
                       </>
                     )}
                   </button>
@@ -204,7 +242,7 @@ export function UrlFetcherForm({
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <p id="url-input-hint" className="text-xs text-[#94A3B8]">
-                Supports watch links, youtu.be, Shorts, or paste a playlist URL to load multiple videos
+                Works with YouTube, TikTok, Instagram, Reddit, Vimeo, X, SoundCloud, Google Drive, Dropbox, direct MP4/MP3/PDF/image files, or any webpage URL
               </p>
 
               <div className="flex items-center gap-2">

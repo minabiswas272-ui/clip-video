@@ -1,5 +1,6 @@
 import {
   BookmarkPlus,
+  CalendarClock,
   Captions,
   CheckSquare,
   Copy,
@@ -11,6 +12,7 @@ import {
   ImageDown,
   Loader2,
   Music,
+  QrCode,
   Search,
   Square,
   Trash2,
@@ -19,7 +21,9 @@ import {
 import { useMemo, useState } from 'react';
 import { type VideoPreviewData } from '../lib/downloader';
 import { buildApiDownloadUrl, buildApiThumbnailUrl } from '../lib/mediaExtractor';
+import { buildMobileQrTargets } from '../lib/qrShare';
 import { buildApiSubtitleUrl } from '../lib/subtitles';
+import { QRCodeModal } from './QRCodeModal';
 
 export interface BatchQueueItem {
   video: VideoPreviewData;
@@ -41,6 +45,7 @@ interface BatchQueuePanelProps {
   onCopySelectedLinks: (selected: VideoPreviewData[]) => void;
   onExportSelectedTxt: (selected: VideoPreviewData[]) => void;
   onSaveSelected: (selected: VideoPreviewData[]) => void;
+  onScheduleSelected?: (selected: VideoPreviewData[]) => void;
   onDownloadStart: (label: string, video?: VideoPreviewData) => void;
   onCobaltDownload: (canonicalUrl: string) => void;
   onClearQueue: () => void;
@@ -59,12 +64,20 @@ export function BatchQueuePanel({
   onCopySelectedLinks,
   onExportSelectedTxt,
   onSaveSelected,
+  onScheduleSelected,
   onDownloadStart,
   onCobaltDownload,
   onClearQueue,
 }: BatchQueuePanelProps) {
   const [filterQuery, setFilterQuery] = useState('');
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const [qrVideo, setQrVideo] = useState<VideoPreviewData | null>(null);
+
+  const qrOptions = useMemo(() => {
+    if (!qrVideo) return [];
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return buildMobileQrTargets({ video: qrVideo, origin });
+  }, [qrVideo]);
 
   const selectedItems = useMemo(
     () => items.filter((item) => item.selected).map((item) => item.video),
@@ -160,6 +173,18 @@ export function BatchQueuePanel({
               )}
               <span>Save Selected</span>
             </button>
+
+            {onScheduleSelected && (
+              <button
+                type="button"
+                disabled={selectedItems.length === 0}
+                onClick={() => onScheduleSelected(selectedItems)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3.5 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                <CalendarClock className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
+                <span>Schedule Off-Peak ({selectedItems.length})</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -323,6 +348,17 @@ export function BatchQueuePanel({
 
                   <button
                     type="button"
+                    onClick={() => setQrVideo(video)}
+                    aria-label={`Share QR code for ${video.title}`}
+                    title="Share download link via QR code"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
+                    <span>QR</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => onPreviewVideo(video)}
                     aria-label={`All formats & inspect ${video.title}`}
                     className={`inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 py-1.5 border text-xs font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
@@ -349,6 +385,14 @@ export function BatchQueuePanel({
           })
         )}
       </div>
+
+      <QRCodeModal
+        isOpen={qrVideo !== null}
+        onClose={() => setQrVideo(null)}
+        title={qrVideo?.title ?? ''}
+        options={qrOptions}
+        initialOptionId="video:mp4-720"
+      />
     </section>
   );
 }

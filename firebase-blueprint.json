@@ -97,6 +97,115 @@
         "thumbnailUrl",
         "createdAt"
       ]
+    },
+    "ScheduledDownload": {
+      "title": "ScheduledDownload",
+      "description": "A user's off-peak scheduled download job persisted in their private queue.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique scheduled job ID.",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Media title to display in the schedule queue.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Original public http(s) media link.",
+          "minLength": 8,
+          "maxLength": 1200,
+          "pattern": "^https?://.+$"
+        },
+        "downloadUrl": {
+          "type": "string",
+          "description": "ClipVault API endpoint or direct http(s) download URL.",
+          "minLength": 8,
+          "maxLength": 1400,
+          "pattern": "^(/api/(download|universal-download|subtitles|thumbnail)\\?.+|https?://.+)$"
+        },
+        "formatLabel": {
+          "type": "string",
+          "description": "Human-readable quality or format label (e.g. 4K Ultra HD MP4).",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "platformName": {
+          "type": "string",
+          "description": "Source platform display name (e.g. YouTube, Vimeo, Direct Video).",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "estimatedSizeBytes": {
+          "type": "number",
+          "description": "Estimated file size in bytes (0 if unknown, max 100GB)."
+        },
+        "estimatedSizeLabel": {
+          "type": "string",
+          "description": "Formatted estimated file size label.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "scheduledForMs": {
+          "type": "number",
+          "description": "Target epoch timestamp in milliseconds when the download should start."
+        },
+        "offPeakPreset": {
+          "type": "string",
+          "enum": ["overnight", "late-night", "early-morning", "in-1-hour", "custom"],
+          "description": "Selected scheduling preset."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "paused", "downloading", "completed", "failed", "canceled"],
+          "description": "Lifecycle status of the scheduled download."
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["high", "normal", "low"],
+          "description": "Queue execution priority."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the job was queued."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest job update."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "sourceUrl",
+        "downloadUrl",
+        "formatLabel",
+        "platformName",
+        "estimatedSizeBytes",
+        "estimatedSizeLabel",
+        "scheduledForMs",
+        "offPeakPreset",
+        "status",
+        "priority",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -107,6 +216,10 @@
     "/users/{userId}/savedVideos/{videoId}": {
       "schema": { "$ref": "#/entities/SavedVideo" },
       "description": "User's private saved YouTube videos subcollection."
+    },
+    "/users/{userId}/scheduledDownloads/{jobId}": {
+      "schema": { "$ref": "#/entities/ScheduledDownload" },
+      "description": "User's private off-peak download scheduling queue subcollection."
     }
   }
 }

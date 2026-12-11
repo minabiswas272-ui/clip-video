@@ -3,8 +3,10 @@ import {
   BarChart3,
   Bookmark,
   BookmarkCheck,
+  CalendarClock,
   Captions,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -26,21 +28,31 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
+import { extractErrorMessage, toSafeString } from '../lib/errorUtils';
 import {
   loadVideoWorkbenchPref,
   saveVideoWorkbenchPref,
   type WorkbenchTabKey,
 } from '../lib/localStorage';
+import { type ScheduleDraftItem } from '../lib/downloadScheduler';
 import { QRCodeModal } from './QRCodeModal';
 import { AudioWaveformCutter } from './AudioWaveformCutter';
+import { VideoChaptersPanel } from './VideoChaptersPanel';
 import { VideoTrimmer } from './VideoTrimmer';
+import {
+  buildYouTubeEmbedUrl,
+  buildYouTubeTimestampUrl,
+  parseChapterTimestampToSeconds,
+} from '../lib/chapters';
 import {
   buildApiDownloadUrl,
   buildApiThumbnailUrl,
   buildThumbnailOptions,
+  type AudioFormatKey,
   type EnrichedVideoInfo,
   validateClipRange,
 } from '../lib/mediaExtractor';
+import { buildMobileQrTargets } from '../lib/qrShare';
 import {
   buildApiSubtitleUrl,
   buildSubtitleFilename,
@@ -67,6 +79,7 @@ interface VideoResultCardProps {
   onAnalyze: (video: EnrichedVideoInfo) => void;
   onDownloadStart: (label: string, video?: EnrichedVideoInfo) => void;
   onCobaltDownload: (canonicalUrl: string) => void;
+  onScheduleDownload?: (draft: ScheduleDraftItem) => void;
 }
 
 export function VideoResultCard({
@@ -80,10 +93,14 @@ export function VideoResultCard({
   onAnalyze,
   onDownloadStart,
   onCobaltDownload,
+  onScheduleDownload,
 }: VideoResultCardProps) {
   const initialPref = useMemo(() => loadVideoWorkbenchPref(video.videoId), [video.videoId]);
   const [thumbFailed, setThumbFailed] = useState(false);
   const [showPlayer, setShowPlayer] = useState(false);
+  const [playerStartSec, setPlayerStartSec] = useState<number | null>(null);
+  const [playerJumpNonce, setPlayerJumpNonce] = useState(0);
+  const [activeJumpLabel, setActiveJumpLabel] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(
     initialPref?.activeTab ?? (video.directStreamsAvailable ? 'video' : 'mirrors')
   );
@@ -100,6 +117,7 @@ export function VideoResultCard({
   const [subtitleLoadedKey, setSubtitleLoadedKey] = useState<string | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [isQROpen, setIsQROpen] = useState(false);
+  const [qrInitialOptionId, setQrInitialOptionId] = useState<string | null>(null);
   const [selectedBitrate, setSelectedBitrate] = useState<'320' | '192' | '128'>('320');
 
   const [aiSummaryStatus, setAiSummaryStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
@@ -114,6 +132,9 @@ export function VideoResultCard({
     const savedPref = loadVideoWorkbenchPref(video.videoId);
     setThumbFailed(false);
     setShowPlayer(false);
+    setPlayerStartSec(null);
+    setPlayerJumpNonce(0);
+    setActiveJumpLabel(null);
     setClipStartInput(savedPref?.clipStartInput ?? '');
     setClipEndInput(savedPref?.clipEndInput ?? '');
     setActiveTab(
@@ -134,6 +155,32 @@ export function VideoResultCard({
     setAiSummaryError(null);
   }, [video.videoId, video.directStreamsAvailable, video.captionTracks]);
 
+  function handleJumpToTimestamp(startSec: number, label: string) {
+    const safeSec = Math.max(0, Math.floor(Number.isFinite(startSec) ? startSec : 0));
+    setPlayerStartSec(safeSec);
+    setActiveJumpLabel(label);
+    setPlayerJumpNonce((prev) => prev + 1);
+    setShowPlayer(true);
+  }
+
+  function handleClipChapter(startSec: number, endSec: number | null) {
+    const safeStart = Math.max(0, Math.floor(startSec));
+    const fallbackEnd =
+      endSec !== null && endSec > safeStart
+        ? Math.floor(endSec)
+        : video.durationSeconds !== null && video.durationSeconds > safeStart
+          ? video.durationSeconds
+          : safeStart + 60;
+    const boundedEnd = Math.min(fallbackEnd, safeStart + 900);
+
+    setClipStartInput(formatDuration(safeStart));
+    setClipEndInput(formatDuration(boundedEnd));
+
+    if (activeTab === 'thumbnails' || activeTab === 'mirrors' || activeTab === 'ai-summary') {
+      setActiveTab(video.directStreamsAvailable ? 'video' : 'subtitles');
+    }
+  }
+
   async function handleFetchAiSummary(targetVideo: EnrichedVideoInfo) {
     setAiSummaryStatus('loading');
     setAiSummaryError(null);
@@ -148,28 +195,46 @@ export function VideoResultCard({
         }),
       });
       const payload = (await response.json().catch(() => null)) as {
-        summary?: string[];
-        chapters?: Array<{ timestamp: string; title: string; description: string }>;
-        error?: string;
+        summary?: unknown;
+        chapters?: unknown;
+        error?: unknown;
       } | null;
 
-      if (!response.ok || !payload?.summary || !payload?.chapters) {
+      if (
+        !response.ok ||
+        !Array.isArray(payload?.summary) ||
+        !Array.isArray(payload?.chapters)
+      ) {
         setAiSummaryStatus('error');
-        setAiSummaryError(payload?.error || `Could not generate AI summary (status ${response.status}).`);
+        setAiSummaryError(
+          extractErrorMessage(
+            payload?.error ?? payload,
+            `Could not generate AI summary (status ${response.status}).`
+          )
+        );
         return;
       }
 
+      const safeSummary = payload.summary
+        .map((item) => toSafeString(item, '').trim())
+        .filter(Boolean);
+      const safeChapters = payload.chapters
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map((item) => ({
+          timestamp: toSafeString(item.timestamp, '0:00').trim() || '0:00',
+          title: toSafeString(item.title, 'Chapter').trim() || 'Chapter',
+          description: toSafeString(item.description, '').trim(),
+        }));
+
       setAiSummaryData({
-        summary: payload.summary,
-        chapters: payload.chapters,
+        summary: safeSummary,
+        chapters: safeChapters,
       });
       setAiSummaryStatus('success');
     } catch (error) {
       setAiSummaryStatus('error');
       setAiSummaryError(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Unable to reach the AI summary endpoint.'
+        extractErrorMessage(error, 'Unable to reach the AI summary endpoint.')
       );
     }
   }
@@ -199,6 +264,40 @@ export function VideoResultCard({
   const activeClipStart = clipValidation.valid ? clipValidation.startSec : null;
   const activeClipEnd = clipValidation.valid ? clipValidation.endSec : null;
   const clipInvalid = hasClipInputs && !clipValidation.valid;
+
+  const qrOptions = useMemo(() => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return buildMobileQrTargets({
+      video,
+      origin,
+      clipStartSec: activeClipStart,
+      clipEndSec: activeClipEnd,
+      subtitleLang: selectedLang,
+    });
+  }, [video, activeClipStart, activeClipEnd, selectedLang]);
+
+  const activeClipBadgeLabel =
+    hasClipInputs && clipValidation.valid && activeClipStart !== null && activeClipEnd !== null
+      ? `${formatDuration(activeClipStart)} – ${formatDuration(activeClipEnd)}`
+      : null;
+
+  function openQrModal(optionId?: string) {
+    if (optionId) {
+      setQrInitialOptionId(optionId);
+    } else if (activeTab === 'audio') {
+      setQrInitialOptionId(`audio:mp3-${selectedBitrate}`);
+    } else if (activeTab === 'subtitles') {
+      setQrInitialOptionId('subtitles:srt');
+    } else if (activeTab === 'thumbnails') {
+      setQrInitialOptionId('thumbnail:maxres');
+    } else if (activeTab === 'mirrors' || activeTab === 'ai-summary') {
+      setQrInitialOptionId('watch:youtube');
+    } else {
+      const firstVideo = qrOptions.find((opt) => opt.category === 'video');
+      setQrInitialOptionId(firstVideo?.id ?? 'watch:youtube');
+    }
+    setIsQROpen(true);
+  }
 
   const currentSubtitleKey = `${video.videoId}:${selectedLang}:${activeClipStart ?? ''}:${activeClipEnd ?? ''}`;
   const hasLoadedSubtitlesForCurrentKey =
@@ -340,36 +439,52 @@ export function VideoResultCard({
         cues?: SubtitleCue[];
         source?: 'youtube-captions' | 'ai-transcription';
         languageCode?: string;
-        error?: string;
+        error?: unknown;
       } | null;
 
-      if (!response.ok || !payload?.cues || payload.cues.length === 0) {
+      if (!response.ok || !Array.isArray(payload?.cues) || payload.cues.length === 0) {
         setSubtitleStatus('error');
         setSubtitleError(
-          payload?.error || 'Could not extract captions or subtitles for this video.'
+          extractErrorMessage(
+            payload?.error ?? payload,
+            'Could not extract captions or subtitles for this video.'
+          )
         );
         return;
       }
 
-      setSubtitleCues(payload.cues);
+      const safeCues = payload.cues
+        .filter((c): c is SubtitleCue => Boolean(c) && typeof c === 'object')
+        .map((c) => ({
+          startSec: typeof c.startSec === 'number' && Number.isFinite(c.startSec) ? c.startSec : 0,
+          endSec: typeof c.endSec === 'number' && Number.isFinite(c.endSec) ? c.endSec : 0,
+          text: toSafeString(c.text, ''),
+        }))
+        .filter((c) => c.text.length > 0);
+
+      if (safeCues.length === 0) {
+        setSubtitleStatus('error');
+        setSubtitleError('Could not extract captions or subtitles for this video.');
+        return;
+      }
+
+      setSubtitleCues(safeCues);
       setSubtitleSource(payload.source ?? null);
       setSubtitleLoadedKey(currentSubtitleKey);
       setSubtitleStatus('success');
 
       if (action === 'srt' || action === 'vtt') {
         triggerSubtitleBlobDownload(
-          payload.cues,
+          safeCues,
           action,
-          payload.languageCode || selectedLang
+          toSafeString(payload.languageCode, selectedLang) || selectedLang
         );
         onDownloadStart(`${action.toUpperCase()} subtitles`);
       }
     } catch (error) {
       setSubtitleStatus('error');
       setSubtitleError(
-        error instanceof Error && error.message
-          ? error.message
-          : 'Unable to reach subtitle extraction service right now.'
+        extractErrorMessage(error, 'Unable to reach subtitle extraction service right now.')
       );
     } finally {
       setSubtitleAction(null);
@@ -413,7 +528,8 @@ export function VideoResultCard({
         <div className="relative aspect-video w-full rounded-lg overflow-hidden bg-[#0B0F17] border border-[#232D3F]">
           {showPlayer ? (
             <iframe
-              src={`https://www.youtube-nocookie.com/embed/${video.videoId}?rel=0`}
+              key={`${video.videoId}-${playerJumpNonce}`}
+              src={buildYouTubeEmbedUrl(video.videoId, playerStartSec, playerJumpNonce > 0)}
               title={`Embedded preview for ${video.title}`}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
@@ -564,13 +680,40 @@ export function VideoResultCard({
               </button>
             )}
 
+            {onScheduleDownload && (
+              <button
+                type="button"
+                onClick={() => {
+                  const preferred = video.videoFormats[0];
+                  const formatKey = preferred?.formatKey ?? 'mp4-1080';
+                  onScheduleDownload({
+                    title: video.title,
+                    sourceUrl: video.canonicalUrl,
+                    downloadUrl: buildApiDownloadUrl(
+                      video.videoId,
+                      formatKey,
+                      activeClipStart,
+                      activeClipEnd
+                    ),
+                    formatLabel: preferred ? `${preferred.qualityLabel} MP4` : '1080p Full HD MP4',
+                    platformName: 'YouTube',
+                    estimatedSizeLabel: preferred?.sizeLabel ?? '~260 MB',
+                  });
+                }}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                <CalendarClock className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
+                <span>Schedule Off-Peak</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setIsQROpen(true)}
+              onClick={() => openQrModal()}
               className="inline-flex items-center justify-center gap-2 min-h-[44px] sm:min-h-[40px] px-4 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#E2E8F0] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
             >
               <QrCode className="w-4 h-4 text-[#EF4444]" aria-hidden="true" />
-              <span>QR Code</span>
+              <span>Share QR</span>
             </button>
 
             <button
@@ -584,6 +727,24 @@ export function VideoResultCard({
           </div>
         </div>
       </div>
+
+      {/* Video Chapter Markers Breakdown & Timestamp Jump Buttons */}
+      <VideoChaptersPanel
+        videoId={video.videoId}
+        videoTitle={video.title}
+        durationSeconds={video.durationSeconds}
+        chapters={video.chapters ?? []}
+        activeStartSec={playerStartSec}
+        activeJumpLabel={activeJumpLabel}
+        onJumpToTimestamp={handleJumpToTimestamp}
+        onClipChapter={(startSec, endSec) => handleClipChapter(startSec, endSec)}
+        onOpenAiChapters={() => {
+          setActiveTab('ai-summary');
+          if (aiSummaryStatus === 'idle') {
+            void handleFetchAiSummary(video);
+          }
+        }}
+      />
 
       {/* Tabbed Direct Downloads & Mirrors Workbench */}
       <div className="p-5 sm:p-6 space-y-4">
@@ -857,18 +1018,56 @@ export function VideoResultCard({
                         Fix Clip Range
                       </span>
                     ) : (
-                      <a
-                        href={href}
-                        download={!isMirror}
-                        target={isMirror ? '_blank' : undefined}
-                        rel={isMirror ? 'noopener noreferrer' : undefined}
-                        onClick={() => onDownloadStart(`${option.qualityLabel} MP4`)}
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
-                      >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Download MP4{isMirror ? ' (Fast Mirror)' : ''}</span>
-                        {isMirror && <ExternalLink className="w-3 h-3 opacity-80" aria-hidden="true" />}
-                      </a>
+                      <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                        {onScheduleDownload && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onScheduleDownload({
+                                title: video.title,
+                                sourceUrl: video.canonicalUrl,
+                                downloadUrl: buildApiDownloadUrl(
+                                  video.videoId,
+                                  option.formatKey,
+                                  activeClipStart,
+                                  activeClipEnd
+                                ),
+                                formatLabel: `${option.qualityLabel} MP4`,
+                                platformName: 'YouTube',
+                                estimatedSizeLabel: option.sizeLabel,
+                              })
+                            }
+                            aria-label={`Schedule ${option.qualityLabel} MP4 for off-peak download`}
+                            title="Queue for off-peak hours"
+                            className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#CBD5E1] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                          >
+                            <Clock className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                            <span className="hidden md:inline">Schedule</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openQrModal(`video:${option.formatKey}`)}
+                          aria-label={`Generate QR code for ${option.qualityLabel} MP4`}
+                          title="Send download link to phone via QR"
+                          className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#CBD5E1] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                        >
+                          <QrCode className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
+                          <span className="hidden md:inline">QR</span>
+                        </button>
+                        <a
+                          href={href}
+                          download={!isMirror}
+                          target={isMirror ? '_blank' : undefined}
+                          rel={isMirror ? 'noopener noreferrer' : undefined}
+                          onClick={() => onDownloadStart(`${option.qualityLabel} MP4`)}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Download MP4{isMirror ? ' (Fast Mirror)' : ''}</span>
+                          {isMirror && <ExternalLink className="w-3 h-3 opacity-80" aria-hidden="true" />}
+                        </a>
+                      </div>
                     )}
                   </div>
                 );
@@ -938,8 +1137,8 @@ export function VideoResultCard({
               ) : (
                 video.audioFormats.map((option) => {
                   const isAudioMirror = option.mode === 'mirror' || !video.directStreamsAvailable;
-                  const formatKeyToUse = option.formatKey.startsWith('mp3-')
-                    ? (`mp3-${selectedBitrate}` as any)
+                  const formatKeyToUse: AudioFormatKey = option.formatKey.startsWith('mp3-')
+                    ? (`mp3-${selectedBitrate}` as AudioFormatKey)
                     : option.formatKey;
                   const href = isAudioMirror
                     ? video.links.server2Url
@@ -972,18 +1171,56 @@ export function VideoResultCard({
                           Fix Clip Range
                         </span>
                       ) : (
-                        <a
-                          href={href}
-                          download={!isAudioMirror}
-                          target={isAudioMirror ? '_blank' : undefined}
-                          rel={isAudioMirror ? 'noopener noreferrer' : undefined}
-                          onClick={() => onDownloadStart(`${option.label}`)}
-                          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 self-start sm:self-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
-                        >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Download {option.container.toUpperCase()}{isAudioMirror ? ' (Fast Mirror)' : ''}</span>
-                          {isAudioMirror && <ExternalLink className="w-3 h-3 opacity-80" aria-hidden="true" />}
-                        </a>
+                        <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                          {onScheduleDownload && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onScheduleDownload({
+                                  title: video.title,
+                                  sourceUrl: video.canonicalUrl,
+                                  downloadUrl: buildApiDownloadUrl(
+                                    video.videoId,
+                                    formatKeyToUse,
+                                    activeClipStart,
+                                    activeClipEnd
+                                  ),
+                                  formatLabel: option.label,
+                                  platformName: 'YouTube',
+                                  estimatedSizeLabel: option.sizeLabel,
+                                })
+                              }
+                              aria-label={`Schedule ${option.label} for off-peak download`}
+                              title="Queue for off-peak hours"
+                              className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#CBD5E1] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                            >
+                              <Clock className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                              <span className="hidden md:inline">Schedule</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openQrModal(`audio:${formatKeyToUse}`)}
+                            aria-label={`Generate QR code for ${option.label}`}
+                            title="Send audio download link to phone via QR"
+                            className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-[#CBD5E1] hover:text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                          >
+                            <QrCode className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
+                            <span className="hidden md:inline">QR</span>
+                          </button>
+                          <a
+                            href={href}
+                            download={!isAudioMirror}
+                            target={isAudioMirror ? '_blank' : undefined}
+                            rel={isAudioMirror ? 'noopener noreferrer' : undefined}
+                            onClick={() => onDownloadStart(`${option.label}`)}
+                            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 py-1.5 bg-[#DC2626] hover:bg-[#EF4444] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                          >
+                            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Download {option.container.toUpperCase()}{isAudioMirror ? ' (Fast Mirror)' : ''}</span>
+                            {isAudioMirror && <ExternalLink className="w-3 h-3 opacity-80" aria-hidden="true" />}
+                          </a>
+                        </div>
                       )}
                     </div>
                   );
@@ -1483,22 +1720,70 @@ export function VideoResultCard({
                     Chronological Chapter Breakdown ({aiSummaryData.chapters.length} chapters)
                   </h4>
                   <div className="space-y-2">
-                    {aiSummaryData.chapters.map((ch, idx) => (
-                      <div
-                        key={idx}
-                        className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 p-3.5 bg-[#111827] border border-[#232D3F] rounded-lg"
-                      >
-                        <div className="flex items-start gap-3 min-w-0">
-                          <span className="font-mono text-xs font-bold text-[#EF4444] bg-[#161E2E] border border-[#263147] px-2 py-1 rounded shrink-0 tabular-nums">
-                            {ch.timestamp}
-                          </span>
-                          <div className="space-y-0.5 min-w-0">
-                            <p className="text-xs font-semibold text-white">{ch.title}</p>
-                            <p className="text-xs text-[#94A3B8] leading-relaxed">{ch.description}</p>
+                    {aiSummaryData.chapters.map((ch, idx) => {
+                      const sec = parseChapterTimestampToSeconds(ch.timestamp);
+                      const nextCh = aiSummaryData.chapters[idx + 1];
+                      const nextSec = nextCh ? parseChapterTimestampToSeconds(nextCh.timestamp) : null;
+                      const isActive = sec !== null && playerStartSec === sec;
+                      return (
+                        <div
+                          key={idx}
+                          className={`flex flex-col sm:flex-row sm:items-start justify-between gap-3 p-3.5 border rounded-lg transition-colors ${
+                            isActive
+                              ? 'bg-[#161E2E] border-[#EF4444]/60'
+                              : 'bg-[#111827] border-[#232D3F]'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (sec !== null) {
+                                  handleJumpToTimestamp(sec, ch.title);
+                                }
+                              }}
+                              disabled={sec === null}
+                              aria-label={`Jump preview to ${ch.timestamp} ${ch.title}`}
+                              className={`inline-flex items-center gap-1.5 font-mono text-xs font-bold px-2.5 py-1.5 rounded-md shrink-0 tabular-nums transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                                isActive
+                                  ? 'bg-[#DC2626] text-white'
+                                  : 'text-[#EF4444] bg-[#161E2E] hover:bg-[#DC2626] hover:text-white border border-[#263147] hover:border-[#DC2626]'
+                              }`}
+                            >
+                              <Play className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>{ch.timestamp}</span>
+                            </button>
+                            <div className="space-y-0.5 min-w-0">
+                              <p className="text-xs font-semibold text-white">{ch.title}</p>
+                              <p className="text-xs text-[#94A3B8] leading-relaxed">{ch.description}</p>
+                            </div>
                           </div>
+
+                          {sec !== null && (
+                            <div className="flex items-center gap-1.5 shrink-0 self-start">
+                              <button
+                                type="button"
+                                onClick={() => handleClipChapter(sec, nextSec)}
+                                aria-label={`Clip chapter ${ch.title}`}
+                                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-medium text-[#CBD5E1] hover:text-white rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                              >
+                                <Scissors className="w-3 h-3 text-[#EF4444]" aria-hidden="true" />
+                                <span>Clip</span>
+                              </button>
+                              <a
+                                href={buildYouTubeTimestampUrl(video.videoId, sec)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`Open ${ch.title} at ${ch.timestamp} on YouTube`}
+                                className="inline-flex items-center justify-center min-w-[34px] min-h-[34px] bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-[#94A3B8] hover:text-white rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                              </a>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1612,19 +1897,9 @@ export function VideoResultCard({
         isOpen={isQROpen}
         onClose={() => setIsQROpen(false)}
         title={video.title}
-        canonicalUrl={video.canonicalUrl}
-        directMp4Url={
-          (typeof window !== 'undefined' ? window.location.origin : '') +
-          buildApiDownloadUrl(video.videoId, 'mp4-720', activeClipStart, activeClipEnd)
-        }
-        directMp3Url={
-          (typeof window !== 'undefined' ? window.location.origin : '') +
-          buildApiDownloadUrl(video.videoId, 'mp3-320', activeClipStart, activeClipEnd)
-        }
-        subtitleUrl={
-          (typeof window !== 'undefined' ? window.location.origin : '') +
-          buildApiSubtitleUrl(video.videoId, 'srt', selectedLang, activeClipStart ?? undefined, activeClipEnd ?? undefined)
-        }
+        options={qrOptions}
+        initialOptionId={qrInitialOptionId}
+        clipBadgeLabel={activeClipBadgeLabel}
       />
     </motion.section>
   );

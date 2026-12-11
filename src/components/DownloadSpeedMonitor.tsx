@@ -61,7 +61,7 @@ export function DownloadSpeedMonitor({ activeTaskLabel, onDismiss }: DownloadSpe
   if (!activeTaskLabel) return null;
 
   return (
-    <div className="fixed bottom-5 right-5 z-40 max-w-sm sm:max-w-md w-full bg-[#111827] border border-[#232D3F] rounded-xl p-4 shadow-2xl space-y-3.5 backdrop-blur-md animate-in fade-in slide-in-from-bottom-4 duration-200">
+    <div className="fixed bottom-5 inset-x-4 sm:inset-x-auto sm:right-5 z-40 sm:max-w-md sm:w-full bg-[#111827] border border-[#232D3F] rounded-xl p-4 shadow-2xl space-y-3.5 backdrop-blur-md animate-in fade-in slide-in-from-bottom-4 duration-200">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-lg bg-[#161E2E] border border-[#263147] flex items-center justify-center shrink-0">

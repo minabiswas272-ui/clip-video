@@ -37,10 +37,11 @@ export function PWAInstallButton() {
         type="button"
         onClick={() => void handleInstallClick()}
         aria-label={isIOS ? 'Install ClipVault on iOS' : 'Install ClipVault App'}
-        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold text-white bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+        className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-2 text-xs font-semibold text-white bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
       >
         <Download className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
-        <span>{isIOS ? 'Install on iOS' : 'Install App'}</span>
+        <span className="hidden sm:inline">{isIOS ? 'Install on iOS' : 'Install App'}</span>
+        <span className="sm:hidden">Install</span>
       </button>
 
       {showGuideModal &&

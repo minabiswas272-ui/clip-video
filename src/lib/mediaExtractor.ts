@@ -1,3 +1,4 @@
+import { extractChaptersFromDescription, type VideoChapterMarker } from './chapters';
 import { buildDownloadTargets, type VideoPreviewData } from './downloader';
 import { type CaptionTrackInfo, extractCaptionTracksFromPlayerResponse } from './subtitles';
 import {
@@ -19,6 +20,7 @@ export const VIDEO_FORMAT_KEYS = [
 export const AUDIO_FORMAT_KEYS = [
   'mp3-320',
   'mp3-192',
+  'mp3-128',
   'm4a-128',
   'webm-opus',
 ] as const;
@@ -58,6 +60,14 @@ export interface RawYouTubePlayerPayload {
     channelId?: string;
     viewCount?: string;
     author?: string;
+    shortDescription?: string;
+  };
+  microformat?: {
+    playerMicroformatRenderer?: {
+      description?: {
+        simpleText?: string;
+      };
+    };
   };
   streamingData?: {
     formats?: RawPlayerStreamFormat[];
@@ -105,6 +115,7 @@ export interface EnrichedVideoInfo extends VideoPreviewData {
   audioFormats: AudioFormatOption[];
   thumbnails: ThumbnailOption[];
   captionTracks: CaptionTrackInfo[];
+  chapters?: VideoChapterMarker[];
 }
 
 export interface ResolvedStreamSelection {
@@ -114,7 +125,7 @@ export interface ResolvedStreamSelection {
   videoStreamUrl?: string;
   audioStreamUrl?: string;
   requiresAudioTranscode?: boolean;
-  mp3BitrateKbps?: 320 | 192;
+  mp3BitrateKbps?: 320 | 192 | 128;
   contentLengthBytes?: number | null;
 }
 
@@ -499,6 +510,11 @@ export function extractMediaInfoFromPlayerResponse(
     null;
 
   const captionTracks = extractCaptionTracksFromPlayerResponse(payload);
+  const rawDescription =
+    details?.shortDescription ??
+    payload?.microformat?.playerMicroformatRenderer?.description?.simpleText ??
+    '';
+  const chapters = extractChaptersFromDescription(rawDescription, durationSeconds);
 
   if (!playable || (!bestAudio && !combined360)) {
     const reason = payload?.playabilityStatus?.reason?.trim();
@@ -520,6 +536,7 @@ export function extractMediaInfoFromPlayerResponse(
       audioFormats: fallback.audioFormats,
       thumbnails,
       captionTracks,
+      chapters,
     };
   }
 
@@ -652,6 +669,7 @@ export function extractMediaInfoFromPlayerResponse(
     audioFormats,
     thumbnails,
     captionTracks,
+    chapters,
   };
 }
 
@@ -696,14 +714,16 @@ export function selectStreamUrlsForDownload(
     };
   }
 
-  if (formatKey === 'mp3-320' || formatKey === 'mp3-192') {
+  if (formatKey === 'mp3-320' || formatKey === 'mp3-192' || formatKey === 'mp3-128') {
     if (!bestAudio?.url) return null;
+    const mp3BitrateKbps =
+      formatKey === 'mp3-320' ? 320 : formatKey === 'mp3-192' ? 192 : 128;
     return {
       kind: 'transcoded-mp3',
       extension: 'mp3',
       mimeType: 'audio/mpeg',
       audioStreamUrl: bestAudio.url,
-      mp3BitrateKbps: formatKey === 'mp3-320' ? 320 : 192,
+      mp3BitrateKbps,
     };
   }
 

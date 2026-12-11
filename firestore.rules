@@ -26,6 +26,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidJobId(jobId) {
+      return jobId is string && jobId.size() >= 8 && jobId.size() <= 64 && jobId.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidVideoId(videoId) {
       return videoId is string && videoId.size() == 11 && videoId.matches('^[A-Za-z0-9_\\-]{11}$');
     }
@@ -76,6 +80,62 @@ service cloud.firestore {
         && data.thumbnailUrl.size() <= 120
         && data.thumbnailUrl.matches('^https://img\\.youtube\\.com/vi/[A-Za-z0-9_\\-]{11}/(hqdefault|maxresdefault)\\.jpg$')
         && data.createdAt is timestamp;
+    }
+
+    function isValidScheduledDownload(data, userId, jobId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'sourceUrl', 'downloadUrl',
+          'formatLabel', 'platformName', 'estimatedSizeBytes', 'estimatedSizeLabel',
+          'scheduledForMs', 'offPeakPreset', 'status', 'priority',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'sourceUrl', 'downloadUrl',
+          'formatLabel', 'platformName', 'estimatedSizeBytes', 'estimatedSizeLabel',
+          'scheduledForMs', 'offPeakPreset', 'status', 'priority',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == jobId
+        && isValidJobId(data.id)
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 240
+        && data.sourceUrl is string
+        && data.sourceUrl.size() >= 8
+        && data.sourceUrl.size() <= 1200
+        && data.sourceUrl.matches('^https?://.+$')
+        && data.downloadUrl is string
+        && data.downloadUrl.size() >= 8
+        && data.downloadUrl.size() <= 1400
+        && data.downloadUrl.matches('^(/api/(download|universal-download|subtitles|thumbnail)\\?.+|https?://.+)$')
+        && data.formatLabel is string
+        && data.formatLabel.size() >= 1
+        && data.formatLabel.size() <= 80
+        && data.platformName is string
+        && data.platformName.size() >= 1
+        && data.platformName.size() <= 60
+        && data.estimatedSizeBytes is number
+        && data.estimatedSizeBytes >= 0
+        && data.estimatedSizeBytes <= 100000000000
+        && data.estimatedSizeLabel is string
+        && data.estimatedSizeLabel.size() >= 1
+        && data.estimatedSizeLabel.size() <= 40
+        && data.scheduledForMs is number
+        && data.scheduledForMs >= 1700000000000
+        && data.scheduledForMs <= 4102444800000
+        && data.offPeakPreset is string
+        && data.offPeakPreset in ['overnight', 'late-night', 'early-morning', 'in-1-hour', 'custom']
+        && data.status is string
+        && data.status in ['scheduled', 'paused', 'downloading', 'completed', 'failed', 'canceled']
+        && data.priority is string
+        && data.priority in ['high', 'normal', 'low']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     match /users/{userId} {
@@ -134,6 +194,53 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidId(userId)
           && isValidVideoId(videoId);
+      }
+
+      match /scheduledDownloads/{jobId} {
+        allow get: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidJobId(jobId);
+        allow list: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidJobId(jobId)
+          && isValidScheduledDownload(incoming(), userId, jobId)
+          && incoming().status == 'scheduled'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidJobId(jobId)
+          && isValidScheduledDownload(incoming(), userId, jobId)
+          && existing().status != 'completed'
+          && existing().status != 'canceled'
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Reschedule or reprioritize
+            incoming().diff(existing()).affectedKeys().hasOnly(['scheduledForMs', 'offPeakPreset', 'priority', 'status', 'updatedAt'])
+            // Action: Pause, resume, start, complete, or fail
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isSignedIn()
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidJobId(jobId);
       }
     }
   }
