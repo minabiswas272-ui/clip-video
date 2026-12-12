@@ -78,12 +78,23 @@ export function AppLockScreen({
     setBiometricBusy(type);
     setErrorMessage(null);
     try {
-      const { credentialId } = await authenticatePlatformBiometric(
+      const result: unknown = await authenticatePlatformBiometric(
         config.credentials,
         type,
         controller.signal
       );
       if (controller.signal.aborted) return;
+
+      const credentialId =
+        result &&
+        typeof result === 'object' &&
+        typeof (result as { credentialId?: unknown }).credentialId === 'string'
+          ? (result as { credentialId: string }).credentialId.trim()
+          : '';
+      if (!credentialId) {
+        setErrorMessage('Biometric verification returned an incomplete assertion response.');
+        return;
+      }
 
       const nowIso = new Date().toISOString();
       const nextConfig: BiometricLockConfig = {

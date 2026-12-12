@@ -1,9 +1,11 @@
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
   Fingerprint,
+  Info,
   KeyRound,
   Lock,
   ScanFace,
@@ -21,10 +23,13 @@ import {
   buildStandaloneBiometricUrl,
   detectBiometricSupport,
   enrollPlatformBiometric,
+  formatEnrolledCredentialDate,
   hashPinWithSalt,
+  isBiometricCancellationError,
+  isValidEnrolledCredential,
   isValidPinFormat,
 } from '../lib/biometricLock';
-import { extractErrorMessage } from '../lib/errorUtils';
+import { extractErrorMessage, toSafeString } from '../lib/errorUtils';
 
 interface BiometricLockModalProps {
   isOpen: boolean;
@@ -56,7 +61,8 @@ export function BiometricLockModal({
   const [support, setSupport] = useState<BiometricSupportInfo | null>(null);
   const [enrollingType, setEnrollingType] = useState<BiometricCredentialType | null>(null);
   const [biometricMessage, setBiometricMessage] = useState<{
-    kind: 'success' | 'error';
+    kind: 'success' | 'error' | 'info';
+    title: string;
     text: string;
   } | null>(null);
 
@@ -69,6 +75,8 @@ export function BiometricLockModal({
     text: string;
   } | null>(null);
   const enrollAbortRef = useRef<AbortController | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const standaloneUrl = useMemo(
     () => (typeof window !== 'undefined' ? buildStandaloneBiometricUrl(window.location.href) : ''),
@@ -90,7 +98,7 @@ export function BiometricLockModal({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -100,7 +108,7 @@ export function BiometricLockModal({
       enrollAbortRef.current = null;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -128,6 +136,7 @@ export function BiometricLockModal({
     if (isBlockedByEmbeddedFrame) {
       setBiometricMessage({
         kind: 'error',
+        title: 'Embedded frame blocked biometrics',
         text: 'This embedded preview frame blocks OS Fingerprint and Face Lock prompts. Open ClipVault in a standalone browser tab below or set a Recovery PIN.',
       });
       return;
@@ -140,13 +149,22 @@ export function BiometricLockModal({
     setEnrollingType(type);
     setBiometricMessage(null);
     try {
-      const credential = await enrollPlatformBiometric(
+      const credential: unknown = await enrollPlatformBiometric(
         type,
         undefined,
         userEmail || 'ClipVault Owner',
         controller.signal
       );
       if (controller.signal.aborted) return;
+
+      if (!isValidEnrolledCredential(credential)) {
+        setBiometricMessage({
+          kind: 'error',
+          title: type === 'face' ? 'Face Lock failed' : 'Fingerprint enrollment failed',
+          text: 'The browser returned an incomplete or invalid biometric credential payload. Please try again or use a Recovery PIN.',
+        });
+        return;
+      }
 
       const nextCredentials = [
         credential,
@@ -161,6 +179,7 @@ export function BiometricLockModal({
       });
       setBiometricMessage({
         kind: 'success',
+        title: type === 'face' ? 'Face Lock ready' : 'Fingerprint ready',
         text:
           type === 'face'
             ? 'Face Lock enrolled and App Lock activated.'
@@ -168,12 +187,19 @@ export function BiometricLockModal({
       });
       onToast?.(type === 'face' ? 'Face Lock enabled.' : 'Fingerprint Lock enabled.');
     } catch (error) {
+      const canceled = isBiometricCancellationError(error) || controller.signal.aborted;
+      const safeText = extractErrorMessage(
+        error,
+        'Unable to register device biometrics in this browser. Try opening ClipVault in your main browser tab or set a Recovery PIN.'
+      );
       setBiometricMessage({
-        kind: 'error',
-        text: extractErrorMessage(
-          error,
-          'Unable to register device biometrics in this browser. Try opening ClipVault in your main browser tab or set a Recovery PIN.'
-        ),
+        kind: canceled ? 'info' : 'error',
+        title: canceled
+          ? 'Enrollment canceled'
+          : type === 'face'
+            ? 'Face Lock failed'
+            : 'Fingerprint enrollment failed',
+        text: safeText,
       });
     } finally {
       if (enrollAbortRef.current === controller) {
@@ -187,6 +213,11 @@ export function BiometricLockModal({
     enrollAbortRef.current?.abort(new DOMException('Enrollment canceled by user.', 'AbortError'));
     enrollAbortRef.current = null;
     setEnrollingType(null);
+    setBiometricMessage({
+      kind: 'info',
+      title: 'Enrollment canceled',
+      text: 'Biometric setup prompt was canceled. Tap Enroll again or set a Recovery PIN below.',
+    });
   };
 
   const handleRemoveCredential = (credentialId: string) => {
@@ -200,6 +231,7 @@ export function BiometricLockModal({
     });
     setBiometricMessage({
       kind: 'success',
+      title: 'Sensor removed',
       text: stillHasMethod
         ? 'Biometric credential removed.'
         : 'Biometric credential removed and App Lock disabled.',
@@ -391,7 +423,9 @@ export function BiometricLockModal({
                 Device Fingerprint &amp; Face Lock
               </h3>
               {support && (
-                <span className="text-xs text-[#94A3B8]">{support.platformLabel}</span>
+                <span className="text-xs text-[#94A3B8]">
+                  {toSafeString(support.platformLabel, 'Device Biometrics')}
+                </span>
               )}
             </div>
 
@@ -399,7 +433,7 @@ export function BiometricLockModal({
               <div className="p-3 rounded-xl border bg-emerald-500/10 border-emerald-500/25 text-emerald-200 text-xs leading-relaxed flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" aria-hidden="true" />
                 <p>
-                  {support.platformLabel} is ready. Tap <strong className="text-white">Enroll Fingerprint</strong> or{' '}
+                  {toSafeString(support.platformLabel, 'Device Biometrics')} is ready. Tap <strong className="text-white">Enroll Fingerprint</strong> or{' '}
                   <strong className="text-white">Enroll Face Lock</strong> below to register with your device sensor.
                 </p>
               </div>
@@ -491,20 +525,42 @@ export function BiometricLockModal({
 
             {biometricMessage && (
               <div
-                role="status"
-                className={`text-xs px-3 py-2.5 rounded-lg border space-y-2 ${
+                role={biometricMessage.kind === 'error' ? 'alert' : 'status'}
+                data-biometric-status={biometricMessage.kind}
+                className={`text-xs px-3.5 py-2.5 rounded-xl border space-y-1.5 ${
                   biometricMessage.kind === 'success'
-                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
-                    : 'bg-red-500/10 border-red-500/30 text-red-300'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : biometricMessage.kind === 'info'
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                      : 'bg-red-500/10 border-red-500/30 text-red-200'
                 }`}
               >
-                <p>{biometricMessage.text}</p>
+                <div className="flex items-start gap-2">
+                  {biometricMessage.kind === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" aria-hidden="true" />
+                  ) : biometricMessage.kind === 'info' ? (
+                    <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" aria-hidden="true" />
+                  )}
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-semibold text-white">
+                      {toSafeString(biometricMessage.title, 'Biometric Status')}
+                    </p>
+                    <p className="leading-relaxed">
+                      {extractErrorMessage(
+                        biometricMessage.text,
+                        'Biometric operation updated.'
+                      )}
+                    </p>
+                  </div>
+                </div>
                 {biometricMessage.kind === 'error' && support?.inCrossOriginIframe && standaloneUrl && (
                   <a
                     href={standaloneUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-white underline underline-offset-2 font-semibold"
+                    className="inline-flex items-center gap-1.5 text-white underline underline-offset-2 font-semibold pl-6"
                   >
                     <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Open ClipVault in standalone browser tab</span>
@@ -513,9 +569,9 @@ export function BiometricLockModal({
               </div>
             )}
 
-            {config.credentials.length > 0 && (
+            {config.credentials.filter(isValidEnrolledCredential).length > 0 && (
               <ul className="space-y-2">
-                {config.credentials.map((cred) => (
+                {config.credentials.filter(isValidEnrolledCredential).map((cred) => (
                   <li
                     key={cred.id}
                     className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#0B0F17] border border-[#1E2636]"
@@ -527,16 +583,18 @@ export function BiometricLockModal({
                         <Fingerprint className="w-4 h-4 text-[#EF4444] shrink-0" aria-hidden="true" />
                       )}
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-white truncate">{cred.label}</p>
+                        <p className="text-xs font-semibold text-white truncate">
+                          {toSafeString(cred.label, cred.type === 'face' ? 'Face Lock' : 'Fingerprint')}
+                        </p>
                         <p className="text-[11px] text-[#94A3B8]">
-                          Enrolled {new Date(cred.createdAt).toLocaleDateString()}
+                          Enrolled {formatEnrolledCredentialDate(cred.createdAt)}
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleRemoveCredential(cred.id)}
-                      aria-label={`Remove ${cred.label}`}
+                      aria-label={`Remove ${toSafeString(cred.label, cred.type === 'face' ? 'Face Lock' : 'Fingerprint')}`}
                       className="p-2 rounded-lg text-[#94A3B8] hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -605,16 +663,21 @@ export function BiometricLockModal({
             </form>
 
             {pinMessage && (
-              <p
-                role="status"
-                className={`text-xs px-3 py-2 rounded-lg border ${
+              <div
+                role={pinMessage.kind === 'error' ? 'alert' : 'status'}
+                className={`flex items-start gap-2 text-xs px-3 py-2 rounded-lg border ${
                   pinMessage.kind === 'success'
                     ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
                     : 'bg-red-500/10 border-red-500/30 text-red-300'
                 }`}
               >
-                {pinMessage.text}
-              </p>
+                {pinMessage.kind === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" aria-hidden="true" />
+                )}
+                <span>{extractErrorMessage(pinMessage.text, 'Recovery PIN status updated.')}</span>
+              </div>
             )}
           </section>
 

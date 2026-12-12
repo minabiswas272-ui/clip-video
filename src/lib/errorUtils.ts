@@ -149,7 +149,13 @@ export function extractErrorMessage(raw: unknown, fallback: string): string {
  * whenever the value is missing or a non-primitive object.
  */
 export function toSafeString(value: unknown, fallback = ''): string {
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || isObjectCoercionString(trimmed)) {
+      return fallback;
+    }
+    return value;
+  }
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return fallback;
 }

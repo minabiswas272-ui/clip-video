@@ -3,7 +3,7 @@
  * + Salted PBKDF2-SHA256 Recovery PIN & Auto-Lock state engine.
  */
 
-import { extractErrorMessage } from './errorUtils';
+import { extractErrorMessage, toSafeString } from './errorUtils';
 
 export type BiometricCredentialType = 'fingerprint' | 'face';
 
@@ -38,12 +38,26 @@ export interface BiometricSupportInfo {
   platformLabel: string;
 }
 
+export type CredentialInspectionResult =
+  | {
+      ok: true;
+      credentialIdBase64Url: string;
+      rawIdBytes: Uint8Array;
+      clientDataJsonBytes: Uint8Array;
+      flow: 'register' | 'authenticate';
+    }
+  | {
+      ok: false;
+      errorMessage: string;
+    };
+
 export const BIOMETRIC_LOCK_STORAGE_KEY = 'clipvault.biometricLock.v1';
 export const MAX_PIN_ATTEMPTS_BEFORE_LOCKOUT = 5;
 export const LOCKOUT_COOLDOWN_MS = 30_000;
 export const EXTENDED_LOCKOUT_COOLDOWN_MS = 60_000;
 const PBKDF2_ITERATIONS = 100_000;
 const PIN_REGEX = /^\d{4,6}$/;
+const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
 
 export function createDefaultBiometricLockConfig(): BiometricLockConfig {
   return {
@@ -216,6 +230,45 @@ export function hasEnrolledBiometric(
   return config.credentials.some((cred) => cred.type === type);
 }
 
+function isObjectCoercionLabel(text: string): boolean {
+  const trimmed = text.trim();
+  return /^\[object\s+[^\]]+\]$/i.test(trimmed) || /^object\s*,\s*object$/i.test(trimmed);
+}
+
+export function isValidEnrolledCredential(value: unknown): value is EnrolledBiometricCredential {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  if (typeof record.id !== 'string' || record.id.trim().length === 0) {
+    return false;
+  }
+  if (record.type !== 'fingerprint' && record.type !== 'face') {
+    return false;
+  }
+  if (typeof record.label !== 'string' || record.label.trim().length === 0 || isObjectCoercionLabel(record.label)) {
+    return false;
+  }
+  if (typeof record.createdAt !== 'string' || record.createdAt.trim().length === 0) {
+    return false;
+  }
+  if (record.lastUsedAt !== null && typeof record.lastUsedAt !== 'string') {
+    return false;
+  }
+  return true;
+}
+
+export function formatEnrolledCredentialDate(isoString: unknown): string {
+  if (typeof isoString !== 'string' || !isoString.trim()) {
+    return 'recently';
+  }
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) {
+    return 'recently';
+  }
+  return parsed.toLocaleDateString();
+}
+
 export function loadBiometricLockConfig(): BiometricLockConfig {
   const defaults = createDefaultBiometricLockConfig();
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -239,13 +292,21 @@ export function loadBiometricLockConfig(): BiometricLockConfig {
               (c.type === 'fingerprint' || c.type === 'face')
           )
           .slice(0, 10)
-          .map((c) => ({
-            id: c.id,
-            type: c.type,
-            label: typeof c.label === 'string' && c.label.trim() ? c.label.trim().slice(0, 80) : c.type === 'face' ? 'Face Lock' : 'Fingerprint',
-            createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
-            lastUsedAt: typeof c.lastUsedAt === 'string' ? c.lastUsedAt : null,
-          }))
+          .map((c) => {
+            const safeLabel = toSafeString(c.label, '').trim();
+            return {
+              id: c.id,
+              type: c.type,
+              label:
+                safeLabel && !isObjectCoercionLabel(safeLabel)
+                  ? safeLabel.slice(0, 80)
+                  : c.type === 'face'
+                    ? 'Face Lock'
+                    : 'Fingerprint',
+              createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
+              lastUsedAt: typeof c.lastUsedAt === 'string' ? c.lastUsedAt : null,
+            };
+          })
       : [];
 
     const validTimeouts: AutoLockTimeoutMinutes[] = [0, 1, 5, 15, -1];
@@ -391,6 +452,14 @@ function readErrorName(error: unknown): string | null {
   return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
 }
 
+export function isBiometricCancellationError(error: unknown): boolean {
+  if (readErrorName(error) === 'AbortError') return true;
+  if (error instanceof Error && /^biometric (?:setup )?prompt was canceled\b/i.test(error.message.trim())) {
+    return true;
+  }
+  return false;
+}
+
 export function mapWebAuthnError(error: unknown, action: 'enroll' | 'unlock'): string {
   const errorName = readErrorName(error);
   if (errorName === 'NotAllowedError') {
@@ -427,6 +496,234 @@ export function mapWebAuthnError(error: unknown, action: 'enroll' | 'unlock'): s
   return extractErrorMessage(error, fallback);
 }
 
+function toBufferBytes(value: unknown): Uint8Array | null {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return null;
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength > 0 ? new Uint8Array(value) : null;
+  }
+  if (ArrayBuffer.isView(value)) {
+    return value.byteLength > 0
+      ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+      : null;
+  }
+  const tag = Object.prototype.toString.call(value);
+  if (tag === '[object ArrayBuffer]') {
+    const buffer = value as ArrayBuffer;
+    return buffer.byteLength > 0 ? new Uint8Array(buffer) : null;
+  }
+  if (/^\[object (?:Uint8Array|Int8Array|Uint8ClampedArray|DataView)\]$/.test(tag)) {
+    const view = value as ArrayBufferView;
+    if (view.buffer && typeof view.byteLength === 'number' && view.byteLength > 0) {
+      return new Uint8Array(view.buffer, view.byteOffset || 0, view.byteLength);
+    }
+  }
+  return null;
+}
+
+function inspectClientDataJsonBytes(
+  bytes: Uint8Array,
+  expectedFlow: 'register' | 'authenticate'
+): { valid: boolean; reason?: string } {
+  try {
+    const decoded = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(decoded) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { valid: false, reason: 'Biometric verification payload was malformed.' };
+    }
+    const record = parsed as Record<string, unknown>;
+    const expectedType = expectedFlow === 'register' ? 'webauthn.create' : 'webauthn.get';
+    if (typeof record.type !== 'string' || record.type !== expectedType) {
+      return {
+        valid: false,
+        reason: 'Biometric verification payload did not match the expected passkey ceremony.',
+      };
+    }
+    if (typeof record.challenge !== 'string' || !record.challenge.trim()) {
+      return {
+        valid: false,
+        reason: 'Biometric verification payload is missing its cryptographic challenge.',
+      };
+    }
+    return { valid: true };
+  } catch {
+    return { valid: false, reason: 'Biometric client verification data could not be decoded.' };
+  }
+}
+
+/**
+ * Runtime type-checker and inspector for browser `navigator.credentials.create` / `.get`
+ * responses. Rejects null, bridge error objects, non-passkey credentials, and missing/malformed
+ * binary buffers before encoding or sending to the backend.
+ */
+export function inspectWebAuthnCredentialResponse(
+  credential: unknown,
+  expectedFlow: 'register' | 'authenticate'
+): CredentialInspectionResult {
+  const action = expectedFlow === 'register' ? 'enroll' : 'unlock';
+
+  if (credential === null || credential === undefined) {
+    return {
+      ok: false,
+      errorMessage:
+        expectedFlow === 'register'
+          ? 'Biometric registration returned no credential from your device.'
+          : 'Biometric verification returned no passkey assertion.',
+    };
+  }
+
+  if (typeof credential !== 'object' || Array.isArray(credential)) {
+    return {
+      ok: false,
+      errorMessage: 'Browser returned an unrecognized biometric response format.',
+    };
+  }
+
+  const record = credential as Record<string, unknown>;
+
+  if ('error' in record || 'errorMessage' in record || 'error_description' in record) {
+    return {
+      ok: false,
+      errorMessage: mapWebAuthnError(record, action),
+    };
+  }
+
+  if (typeof record.type === 'string' && record.type !== 'public-key') {
+    return {
+      ok: false,
+      errorMessage: 'Received a non-passkey credential type instead of a device biometric key.',
+    };
+  }
+
+  let rawIdBytes = toBufferBytes(record.rawId);
+  if (!rawIdBytes && typeof record.id === 'string' && BASE64URL_REGEX.test(record.id.trim())) {
+    try {
+      const decoded = base64UrlToBytes(record.id.trim());
+      if (decoded.byteLength > 0) {
+        rawIdBytes = decoded;
+      }
+    } catch {
+      rawIdBytes = null;
+    }
+  }
+
+  if (!rawIdBytes) {
+    return {
+      ok: false,
+      errorMessage: 'Biometric credential response is missing a valid hardware key identifier.',
+    };
+  }
+
+  const responseValue = record.response;
+  if (!responseValue || typeof responseValue !== 'object' || Array.isArray(responseValue)) {
+    return {
+      ok: false,
+      errorMessage: 'Biometric credential response is missing authenticator verification data.',
+    };
+  }
+
+  const responseRecord = responseValue as Record<string, unknown>;
+  const clientDataJsonBytes = toBufferBytes(responseRecord.clientDataJSON);
+  if (!clientDataJsonBytes) {
+    return {
+      ok: false,
+      errorMessage: 'Biometric credential response is missing signed client verification data.',
+    };
+  }
+
+  const clientDataCheck = inspectClientDataJsonBytes(clientDataJsonBytes, expectedFlow);
+  if (!clientDataCheck.valid) {
+    return {
+      ok: false,
+      errorMessage:
+        clientDataCheck.reason || 'Biometric verification payload failed client validation.',
+    };
+  }
+
+  if (
+    expectedFlow === 'register' &&
+    'attestationObject' in responseRecord &&
+    responseRecord.attestationObject !== undefined &&
+    !toBufferBytes(responseRecord.attestationObject)
+  ) {
+    return {
+      ok: false,
+      errorMessage: 'Biometric registration attestation payload was invalid.',
+    };
+  }
+
+  if (
+    expectedFlow === 'authenticate' &&
+    'signature' in responseRecord &&
+    responseRecord.signature !== undefined &&
+    !toBufferBytes(responseRecord.signature)
+  ) {
+    return {
+      ok: false,
+      errorMessage: 'Biometric unlock assertion signature was invalid.',
+    };
+  }
+
+  return {
+    ok: true,
+    credentialIdBase64Url: bytesToBase64Url(rawIdBytes),
+    rawIdBytes,
+    clientDataJsonBytes,
+    flow: expectedFlow,
+  };
+}
+
+export function inspectChallengePayload(
+  payload: unknown
+): { ok: true; challengeId: string; challenge: string } | { ok: false; errorMessage: string } {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      ok: false,
+      errorMessage: 'Could not initialize cryptographic biometric challenge.',
+    };
+  }
+  const record = payload as Record<string, unknown>;
+  if (
+    typeof record.challengeId !== 'string' ||
+    !record.challengeId.trim() ||
+    typeof record.challenge !== 'string' ||
+    !record.challenge.trim()
+  ) {
+    return {
+      ok: false,
+      errorMessage: extractErrorMessage(
+        record,
+        'Could not initialize cryptographic biometric challenge.'
+      ),
+    };
+  }
+  return {
+    ok: true,
+    challengeId: record.challengeId,
+    challenge: record.challenge,
+  };
+}
+
+export function inspectVerifyPayload(
+  payload: unknown
+): { ok: true } | { ok: false; errorMessage: string } {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return {
+      ok: false,
+      errorMessage: 'Server failed to verify biometric response.',
+    };
+  }
+  const record = payload as Record<string, unknown>;
+  if (record.verified !== true) {
+    return {
+      ok: false,
+      errorMessage: extractErrorMessage(record, 'Server failed to verify biometric response.'),
+    };
+  }
+  return { ok: true };
+}
+
 async function requestServerChallenge(
   flow: 'register' | 'authenticate',
   signal?: AbortSignal
@@ -437,30 +734,22 @@ async function requestServerChallenge(
     body: JSON.stringify({ flow }),
     signal,
   });
-  const payload = (await response.json().catch(() => null)) as {
-    challengeId?: unknown;
-    challenge?: unknown;
-    error?: unknown;
-  } | null;
-
-  if (
-    !response.ok ||
-    typeof payload?.challengeId !== 'string' ||
-    typeof payload?.challenge !== 'string' ||
-    !payload.challengeId ||
-    !payload.challenge
-  ) {
+  const payload = (await response.json().catch(() => null)) as unknown;
+  const checked = inspectChallengePayload(payload);
+  if (!response.ok || !checked.ok) {
     throw new Error(
-      extractErrorMessage(payload, 'Could not initialize cryptographic biometric challenge.')
+      checked.ok
+        ? extractErrorMessage(payload, 'Could not initialize cryptographic biometric challenge.')
+        : checked.errorMessage
     );
   }
-  return { challengeId: payload.challengeId, challenge: payload.challenge };
+  return { challengeId: checked.challengeId, challenge: checked.challenge };
 }
 
 async function verifyServerChallenge(
   challengeId: string,
   flow: 'register' | 'authenticate',
-  clientDataJSON: ArrayBuffer,
+  clientDataJsonBytes: Uint8Array,
   signal?: AbortSignal
 ): Promise<void> {
   const response = await fetch('/api/biometric/verify', {
@@ -469,17 +758,17 @@ async function verifyServerChallenge(
     body: JSON.stringify({
       challengeId,
       flow,
-      clientDataJSON: bytesToBase64Url(new Uint8Array(clientDataJSON)),
+      clientDataJSON: bytesToBase64Url(clientDataJsonBytes),
     }),
     signal,
   });
-  const payload = (await response.json().catch(() => null)) as {
-    verified?: unknown;
-    error?: unknown;
-  } | null;
-  if (!response.ok || payload?.verified !== true) {
+  const payload = (await response.json().catch(() => null)) as unknown;
+  const checked = inspectVerifyPayload(payload);
+  if (!response.ok || !checked.ok) {
     throw new Error(
-      extractErrorMessage(payload, 'Server failed to verify biometric response.')
+      checked.ok
+        ? extractErrorMessage(payload, 'Server failed to verify biometric response.')
+        : checked.errorMessage
     );
   }
 }
@@ -542,7 +831,7 @@ export async function enrollPlatformBiometric(
       ? { name: 'ClipVault', id: window.location.hostname }
       : { name: 'ClipVault' };
 
-    const credential = (await navigator.credentials.create({
+    const rawCredential: unknown = await navigator.credentials.create({
       signal: combinedSignal,
       publicKey: {
         challenge: base64UrlToBytes(challenge).buffer as ArrayBuffer,
@@ -564,26 +853,33 @@ export async function enrollPlatformBiometric(
         timeout: 45_000,
         attestation: 'none',
       },
-    })) as PublicKeyCredential | null;
+    });
 
-    if (!credential) {
-      throw new Error('Biometric registration returned no credential.');
+    const inspected = inspectWebAuthnCredentialResponse(rawCredential, 'register');
+    if (!inspected.ok) {
+      throw new Error(inspected.errorMessage);
     }
 
     await verifyServerChallenge(
       challengeId,
       'register',
-      credential.response.clientDataJSON,
+      inspected.clientDataJsonBytes,
       combinedSignal
     );
 
-    return {
-      id: bytesToBase64Url(new Uint8Array(credential.rawId)),
+    const enrolled: EnrolledBiometricCredential = {
+      id: inspected.credentialIdBase64Url,
       type,
       label: label.slice(0, 80),
       createdAt: new Date().toISOString(),
       lastUsedAt: null,
     };
+
+    if (!isValidEnrolledCredential(enrolled)) {
+      throw new Error('Biometric credential metadata could not be validated.');
+    }
+
+    return enrolled;
   } catch (error) {
     if (combinedSignal.aborted && readErrorName(combinedSignal.reason)) {
       throw new Error(mapWebAuthnError(combinedSignal.reason, 'enroll'));
@@ -603,10 +899,11 @@ export async function authenticatePlatformBiometric(
     throw new Error('Biometric verification is unavailable in this browser.');
   }
 
+  const validCredentials = credentials.filter((c) => isValidEnrolledCredential(c));
   const matching = preferredType
-    ? credentials.filter((c) => c.type === preferredType)
-    : credentials;
-  const candidates = matching.length > 0 ? matching : credentials;
+    ? validCredentials.filter((c) => c.type === preferredType)
+    : validCredentials;
+  const candidates = matching.length > 0 ? matching : validCredentials;
 
   if (candidates.length === 0) {
     throw new Error('No biometric passkey is enrolled yet. Set up Fingerprint or Face Lock in settings.');
@@ -617,7 +914,7 @@ export async function authenticatePlatformBiometric(
   try {
     const { challengeId, challenge } = await requestServerChallenge('authenticate', combinedSignal);
 
-    const assertion = (await navigator.credentials.get({
+    const rawAssertion: unknown = await navigator.credentials.get({
       signal: combinedSignal,
       publicKey: {
         challenge: base64UrlToBytes(challenge).buffer as ArrayBuffer,
@@ -630,21 +927,22 @@ export async function authenticatePlatformBiometric(
           transports: ['internal'],
         })),
       },
-    })) as PublicKeyCredential | null;
+    });
 
-    if (!assertion) {
-      throw new Error('Biometric verification did not complete.');
+    const inspected = inspectWebAuthnCredentialResponse(rawAssertion, 'authenticate');
+    if (!inspected.ok) {
+      throw new Error(inspected.errorMessage);
     }
 
     await verifyServerChallenge(
       challengeId,
       'authenticate',
-      assertion.response.clientDataJSON,
+      inspected.clientDataJsonBytes,
       combinedSignal
     );
 
     return {
-      credentialId: bytesToBase64Url(new Uint8Array(assertion.rawId)),
+      credentialId: inspected.credentialIdBase64Url,
     };
   } catch (error) {
     if (combinedSignal.aborted && readErrorName(combinedSignal.reason)) {

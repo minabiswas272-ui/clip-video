@@ -1,5 +1,6 @@
 import { type User } from 'firebase/auth';
 import { Fingerprint, Lock, LogIn, LogOut, Sparkles } from 'lucide-react';
+import { motion } from 'motion/react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SpeedTestWidget } from './SpeedTestWidget';
 
@@ -31,7 +32,7 @@ export function Header({
 
   return (
     <header className="border-b border-[#1E2636] bg-[#0B0F17]/95 backdrop-blur-sm sticky top-0 z-30">
-      <div className="max-w-5xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-6">
+      <div className="max-w-6xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
         <a
           href="#downloader"
           aria-label="ClipVault Home"
@@ -54,7 +55,7 @@ export function Header({
 
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium text-[#94A3B8]"
+          className="hidden md:flex items-center gap-3 lg:gap-4 xl:gap-5 text-[13px] xl:text-sm font-medium text-[#94A3B8]"
         >
           <a
             href="#downloader"
@@ -94,23 +95,60 @@ export function Header({
           </a>
         </nav>
 
-        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 xl:gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenLockSettings}
-            aria-label="Fingerprint and Face Lock settings"
-            title="Fingerprint & Face Lock"
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg border transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+            data-lock-active={isLockEnabled ? 'true' : 'false'}
+            aria-label={
               isLockEnabled
-                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
+                ? 'Fingerprint and Face Lock settings — Protection active'
+                : 'Fingerprint and Face Lock settings'
+            }
+            title={
+              isLockEnabled
+                ? 'Fingerprint & Face Lock (Protection Active)'
+                : 'Fingerprint & Face Lock'
+            }
+            className={`relative inline-flex items-center justify-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg border transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+              isLockEnabled
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 shadow-[0_0_16px_-4px_rgba(16,185,129,0.45)]'
                 : 'text-white bg-[#161E2E] hover:bg-[#1E293D] border-[#263147]'
             }`}
           >
-            <Fingerprint
-              className={`w-3.5 h-3.5 ${isLockEnabled ? 'text-emerald-400' : 'text-[#EF4444]'}`}
-              aria-hidden="true"
-            />
-            <span className="hidden lg:inline">{isLockEnabled ? 'Lock On' : 'App Lock'}</span>
+            <span className="relative inline-flex items-center justify-center">
+              {isLockEnabled && (
+                <motion.span
+                  aria-hidden="true"
+                  className="absolute inset-0 -m-1 rounded-full bg-emerald-400/25 pointer-events-none"
+                  animate={{ scale: [0.95, 1.45, 0.95], opacity: [0.3, 0.65, 0.3] }}
+                  transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}
+                />
+              )}
+              <Fingerprint
+                className={`relative w-3.5 h-3.5 ${isLockEnabled ? 'text-emerald-300' : 'text-[#EF4444]'}`}
+                aria-hidden="true"
+              />
+              {isLockEnabled && (
+                <span
+                  data-testid="header-lock-pulse-badge"
+                  aria-hidden="true"
+                  className="absolute -top-1 -right-1 flex h-2 w-2 items-center justify-center"
+                >
+                  <motion.span
+                    className="absolute inline-flex h-full w-full rounded-full bg-emerald-400"
+                    animate={{ scale: [1, 2.3], opacity: [0.85, 0] }}
+                    transition={{
+                      duration: 2,
+                      repeat: Infinity,
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                  />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400 ring-2 ring-[#0B0F17]" />
+                </span>
+              )}
+            </span>
+            <span className="hidden xl:inline">{isLockEnabled ? 'Lock On' : 'App Lock'}</span>
           </button>
 
           {isLockEnabled && (

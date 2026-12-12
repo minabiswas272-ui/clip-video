@@ -128,3 +128,153 @@ test('mapWebAuthnError maps plain objects, DOMException names, and rejects [obje
   assert.ok(!rawObject.includes('object'));
   assert.ok(rawObject.includes('Recovery PIN'));
 });
+
+test('inspectWebAuthnCredentialResponse validates well-formed register & authenticate responses', async () => {
+  const { inspectWebAuthnCredentialResponse } = await import('./biometricLock');
+
+  const rawId = new Uint8Array([10, 20, 30, 40]).buffer;
+  const registerClientData = new TextEncoder().encode(
+    JSON.stringify({ type: 'webauthn.create', challenge: 'abc123', origin: 'http://localhost:3000' })
+  ).buffer;
+
+  const regResult = inspectWebAuthnCredentialResponse(
+    {
+      type: 'public-key',
+      rawId,
+      response: {
+        clientDataJSON: registerClientData,
+        attestationObject: new Uint8Array([1, 2, 3]).buffer,
+      },
+    },
+    'register'
+  );
+  assert.equal(regResult.ok, true);
+  if (regResult.ok) {
+    assert.equal(regResult.flow, 'register');
+    assert.ok(regResult.credentialIdBase64Url.length > 0);
+  }
+
+  const authClientData = new TextEncoder().encode(
+    JSON.stringify({ type: 'webauthn.get', challenge: 'xyz789', origin: 'http://localhost:3000' })
+  );
+  const authResult = inspectWebAuthnCredentialResponse(
+    {
+      type: 'public-key',
+      rawId: new Uint8Array([10, 20, 30, 40]),
+      response: {
+        clientDataJSON: authClientData,
+        signature: new Uint8Array([9, 8, 7]),
+      },
+    },
+    'authenticate'
+  );
+  assert.equal(authResult.ok, true);
+});
+
+test('inspectWebAuthnCredentialResponse rejects null, bridge errors, wrong types, and malformed payloads cleanly', async () => {
+  const { inspectWebAuthnCredentialResponse } = await import('./biometricLock');
+
+  const nullRes = inspectWebAuthnCredentialResponse(null, 'register');
+  assert.equal(nullRes.ok, false);
+  if (!nullRes.ok) assert.ok(nullRes.errorMessage.includes('no credential'));
+
+  const bridgeErrorRes = inspectWebAuthnCredentialResponse(
+    { error: { message: '[object Object]' }, name: 'NotAllowedError' },
+    'register'
+  );
+  assert.equal(bridgeErrorRes.ok, false);
+  if (!bridgeErrorRes.ok) {
+    assert.ok(!bridgeErrorRes.errorMessage.includes('[object Object]'));
+    assert.ok(bridgeErrorRes.errorMessage.includes('standalone tab'));
+  }
+
+  const wrongTypeRes = inspectWebAuthnCredentialResponse(
+    {
+      type: 'password',
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      response: {
+        clientDataJSON: new TextEncoder().encode(
+          JSON.stringify({ type: 'webauthn.create', challenge: 'abc' })
+        ).buffer,
+      },
+    },
+    'register'
+  );
+  assert.equal(wrongTypeRes.ok, false);
+  if (!wrongTypeRes.ok) assert.ok(wrongTypeRes.errorMessage.includes('non-passkey'));
+
+  const missingClientDataRes = inspectWebAuthnCredentialResponse(
+    {
+      type: 'public-key',
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      response: {},
+    },
+    'authenticate'
+  );
+  assert.equal(missingClientDataRes.ok, false);
+  if (!missingClientDataRes.ok) assert.ok(missingClientDataRes.errorMessage.includes('client verification'));
+
+  const mismatchedCeremonyRes = inspectWebAuthnCredentialResponse(
+    {
+      type: 'public-key',
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      response: {
+        clientDataJSON: new TextEncoder().encode(
+          JSON.stringify({ type: 'webauthn.get', challenge: 'abc' })
+        ).buffer,
+      },
+    },
+    'register'
+  );
+  assert.equal(mismatchedCeremonyRes.ok, false);
+  if (!mismatchedCeremonyRes.ok) assert.ok(mismatchedCeremonyRes.errorMessage.includes('ceremony'));
+});
+
+test('isValidEnrolledCredential, formatEnrolledCredentialDate, and server payload inspectors enforce strict types', async () => {
+  const {
+    formatEnrolledCredentialDate,
+    inspectChallengePayload,
+    inspectVerifyPayload,
+    isBiometricCancellationError,
+    isValidEnrolledCredential,
+  } = await import('./biometricLock');
+
+  assert.equal(
+    isValidEnrolledCredential({
+      id: 'cred_123',
+      type: 'fingerprint',
+      label: 'Touch ID',
+      createdAt: '2026-12-12T00:00:00.000Z',
+      lastUsedAt: null,
+    }),
+    true
+  );
+  assert.equal(
+    isValidEnrolledCredential({
+      id: 'cred_123',
+      type: 'fingerprint',
+      label: '[object Object]',
+      createdAt: '2026-12-12T00:00:00.000Z',
+      lastUsedAt: null,
+    }),
+    false
+  );
+  assert.equal(isValidEnrolledCredential({ id: '', type: 'face', label: 'Face', createdAt: 'x', lastUsedAt: null }), false);
+
+  assert.equal(formatEnrolledCredentialDate('not-a-date'), 'recently');
+  assert.notEqual(formatEnrolledCredentialDate('2026-12-12T00:00:00.000Z'), 'recently');
+
+  const badChallenge = inspectChallengePayload({ error: { message: 'object, object' } });
+  assert.equal(badChallenge.ok, false);
+  if (!badChallenge.ok) assert.ok(!badChallenge.errorMessage.includes('object'));
+
+  const goodChallenge = inspectChallengePayload({ challengeId: 'id-1', challenge: 'ch-1' });
+  assert.equal(goodChallenge.ok, true);
+
+  const badVerify = inspectVerifyPayload({ verified: false, error: { detail: '[object Object]' } });
+  assert.equal(badVerify.ok, false);
+  if (!badVerify.ok) assert.ok(!badVerify.errorMessage.includes('[object Object]'));
+
+  assert.equal(isBiometricCancellationError({ name: 'AbortError' }), true);
+  assert.equal(isBiometricCancellationError({ name: 'NotAllowedError' }), false);
+});
