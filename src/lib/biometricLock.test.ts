@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  base64UrlToBytes,
+  bytesToBase64Url,
+  createDefaultBiometricLockConfig,
+  getLockoutRemainingMs,
+  hashPinWithSalt,
+  hasEnrolledBiometric,
+  isValidPinFormat,
+  MAX_PIN_ATTEMPTS_BEFORE_LOCKOUT,
+  recordPinAttemptResult,
+  shouldAutoLockOnIdle,
+  verifyPinHash,
+} from './biometricLock';
+
+test('isValidPinFormat allows 4 to 6 numeric digits only', () => {
+  assert.equal(isValidPinFormat('2580'), true);
+  assert.equal(isValidPinFormat('123456'), true);
+  assert.equal(isValidPinFormat('123'), false);
+  assert.equal(isValidPinFormat('1234567'), false);
+  assert.equal(isValidPinFormat('12ab'), false);
+  assert.equal(isValidPinFormat(''), false);
+});
+
+test('hashPinWithSalt and verifyPinHash securely validate PINs with unique random salts', async () => {
+  const first = await hashPinWithSalt('2580');
+  const second = await hashPinWithSalt('2580');
+
+  assert.notEqual(first.salt, second.salt);
+  assert.notEqual(first.hash, second.hash);
+
+  assert.equal(await verifyPinHash('2580', first.hash, first.salt), true);
+  assert.equal(await verifyPinHash('2581', first.hash, first.salt), false);
+  assert.equal(await verifyPinHash('9999', first.hash, first.salt), false);
+  assert.equal(await verifyPinHash('2580', null, first.salt), false);
+});
+
+test('recordPinAttemptResult enforces lockout after 5 failures and resets on success', () => {
+  let config = createDefaultBiometricLockConfig();
+  const now = 1_000_000;
+
+  for (let i = 1; i < MAX_PIN_ATTEMPTS_BEFORE_LOCKOUT; i += 1) {
+    const step = recordPinAttemptResult(config, false, now);
+    config = step.nextConfig;
+    assert.equal(step.lockoutMs, 0);
+    assert.equal(step.remainingAttempts, MAX_PIN_ATTEMPTS_BEFORE_LOCKOUT - i);
+  }
+
+  const locked = recordPinAttemptResult(config, false, now);
+  config = locked.nextConfig;
+  assert.equal(locked.lockoutMs, 30_000);
+  assert.equal(getLockoutRemainingMs(config, now + 5_000), 25_000);
+  assert.equal(getLockoutRemainingMs(config, now + 31_000), 0);
+
+  const unlocked = recordPinAttemptResult(config, true, now + 32_000);
+  assert.equal(unlocked.nextConfig.failedAttempts, 0);
+  assert.equal(unlocked.nextConfig.lockedUntilMs, null);
+});
+
+test('shouldAutoLockOnIdle triggers accurately based on configured timeout', () => {
+  const base = createDefaultBiometricLockConfig();
+  const now = 10_000_000;
+
+  // Disabled -> never locks
+  assert.equal(shouldAutoLockOnIdle(base, now - 999_999, now), false);
+
+  // Enabled with 5 min timeout
+  const enabled = { ...base, enabled: true, autoLockMinutes: 5 as const };
+  assert.equal(shouldAutoLockOnIdle(enabled, now - 4 * 60_000, now), false);
+  assert.equal(shouldAutoLockOnIdle(enabled, now - 5 * 60_000, now), true);
+
+  // Manual only (-1) -> never auto-locks on idle
+  const manual = { ...enabled, autoLockMinutes: -1 as const };
+  assert.equal(shouldAutoLockOnIdle(manual, now - 60 * 60_000, now), false);
+});
+
+test('bytesToBase64Url round-trips cleanly and hasEnrolledBiometric filters by type', () => {
+  const sample = new Uint8Array([0, 15, 128, 254, 255, 42]);
+  const encoded = bytesToBase64Url(sample);
+  assert.ok(!encoded.includes('+') && !encoded.includes('/') && !encoded.includes('='));
+  assert.deepEqual(Array.from(base64UrlToBytes(encoded)), Array.from(sample));
+
+  const config = {
+    ...createDefaultBiometricLockConfig(),
+    credentials: [
+      {
+        id: encoded,
+        type: 'fingerprint' as const,
+        label: 'Touch ID',
+        createdAt: new Date().toISOString(),
+        lastUsedAt: null,
+      },
+    ],
+  };
+
+  assert.equal(hasEnrolledBiometric(config), true);
+  assert.equal(hasEnrolledBiometric(config, 'fingerprint'), true);
+  assert.equal(hasEnrolledBiometric(config, 'face'), false);
+});
+
+test('buildStandaloneBiometricUrl appends openLock=1 cleanly and strips hashes', async () => {
+  const { buildStandaloneBiometricUrl } = await import('./biometricLock');
+  assert.equal(
+    buildStandaloneBiometricUrl('https://clipvault.example.com/?tab=video#downloader'),
+    'https://clipvault.example.com/?tab=video&openLock=1'
+  );
+  assert.equal(
+    buildStandaloneBiometricUrl('http://localhost:3000/'),
+    'http://localhost:3000/?openLock=1'
+  );
+});

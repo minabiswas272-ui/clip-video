@@ -19,7 +19,6 @@ import { type EnrichedVideoInfo } from '../lib/mediaExtractor';
 import { type SavedVideoRecord } from '../lib/savedVideos';
 import {
   buildApiSubtitleUrl,
-  buildSubtitleFilename,
   type CaptionTrackInfo,
   computeSubtitleStats,
   filterSubtitleCues,
@@ -31,7 +30,16 @@ import {
   type SubtitleFormat,
   type SubtitleTrackMode,
 } from '../lib/subtitles';
+import {
+  buildBilingualCues,
+  buildTranslatedSubtitleFilename,
+  MAX_TARGET_LANGUAGES_PER_REQUEST,
+  MAX_TRANSLATE_CUES,
+  type SubtitleTranslationStyle,
+  type TranslatedSubtitleTrack,
+} from '../lib/subtitleTranslation';
 import { buildCanonicalYouTubeUrl, formatDuration, parseYouTubeUrl } from '../lib/youtube';
+import { SubtitleTranslationBar } from './SubtitleTranslationBar';
 
 interface SubtitleDownloaderSectionProps {
   activeVideo: EnrichedVideoInfo | null;
@@ -83,13 +91,26 @@ export function SubtitleDownloaderSection({
   const [includeTimestampsOnCopy, setIncludeTimestampsOnCopy] = useState(false);
   const [copiedState, setCopiedState] = useState(false);
 
+  // AI multi-language translation state
+  const [selectedTargetCodes, setSelectedTargetCodes] = useState<string[]>(['es']);
+  const [translationStyle, setTranslationStyle] = useState<SubtitleTranslationStyle>('natural');
+  const [translatedTracks, setTranslatedTracks] = useState<Record<string, TranslatedSubtitleTrack>>(
+    {}
+  );
+  const [activeTrackKey, setActiveTrackKey] = useState<string>('original');
+  const [bilingualMode, setBilingualMode] = useState(false);
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const translateAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      translateAbortRef.current?.abort();
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -118,15 +139,27 @@ export function SubtitleDownloaderSection({
     return Array.from(map.entries()).map(([code, label]) => ({ code, label }));
   }, [result?.availableTracks, activeVideo?.captionTracks]);
 
+  const activeTranslatedTrack =
+    activeTrackKey !== 'original' ? (translatedTracks[activeTrackKey] ?? null) : null;
+
+  const activeSourceCues = useMemo(() => {
+    if (!result) return [];
+    if (!activeTranslatedTrack) return result.cues;
+    if (bilingualMode) {
+      return buildBilingualCues(
+        result.cues.slice(0, activeTranslatedTrack.cues.length),
+        activeTranslatedTrack.cues
+      );
+    }
+    return activeTranslatedTrack.cues;
+  }, [result, activeTranslatedTrack, bilingualMode]);
+
   const filteredCues = useMemo(
-    () => filterSubtitleCues(result?.cues ?? [], searchQuery),
-    [result?.cues, searchQuery]
+    () => filterSubtitleCues(activeSourceCues, searchQuery),
+    [activeSourceCues, searchQuery]
   );
 
-  const stats = useMemo(
-    () => computeSubtitleStats(result?.cues ?? []),
-    [result?.cues]
-  );
+  const stats = useMemo(() => computeSubtitleStats(activeSourceCues), [activeSourceCues]);
 
   const rawSrtPreview = useMemo(
     () => (previewMode === 'srt' && filteredCues.length > 0 ? formatCuesToSrt(filteredCues) : ''),
@@ -217,6 +250,19 @@ export function SubtitleDownloaderSection({
       }
 
       const safeLang = toSafeString(payload.languageCode, lang) || lang;
+      translateAbortRef.current?.abort();
+      setTranslatedTracks({});
+      setActiveTrackKey('original');
+      setBilingualMode(false);
+      setTranslationError(null);
+      setIsTranslating(false);
+      // Avoid defaulting target language to the same language as source
+      setSelectedTargetCodes((prev) => {
+        const filtered = prev.filter((code) => code.toLowerCase() !== safeLang.toLowerCase());
+        if (filtered.length > 0) return filtered;
+        return [safeLang.toLowerCase().startsWith('es') ? 'en' : 'es'];
+      });
+
       setResult({
         videoId: toSafeString(payload.videoId, parsed.videoId) || parsed.videoId,
         title: toSafeString(payload.title, `YouTube Video (${parsed.videoId})`) || `YouTube Video (${parsed.videoId})`,
@@ -269,17 +315,112 @@ export function SubtitleDownloaderSection({
     void fetchSubtitles(canonicalUrl);
   }
 
-  function triggerExportDownload(format: SubtitleFormat) {
-    if (!result || result.cues.length === 0) return;
-    const cuesToExport = searchQuery.trim() && filteredCues.length > 0 ? filteredCues : result.cues;
-    const content = format === 'vtt' ? formatCuesToVtt(cuesToExport) : formatCuesToSrt(cuesToExport);
+  function handleToggleTargetCode(code: string) {
+    setTranslationError(null);
+    setSelectedTargetCodes((prev) => {
+      if (prev.includes(code)) {
+        return prev.filter((item) => item !== code);
+      }
+      if (prev.length >= MAX_TARGET_LANGUAGES_PER_REQUEST) {
+        return prev;
+      }
+      return [...prev, code];
+    });
+  }
+
+  function handleAddTargetCode(code: string) {
+    setTranslationError(null);
+    setSelectedTargetCodes((prev) => {
+      if (prev.includes(code) || prev.length >= MAX_TARGET_LANGUAGES_PER_REQUEST) {
+        return prev;
+      }
+      return [...prev, code];
+    });
+  }
+
+  async function handleTranslateSubtitles() {
+    if (!result || result.cues.length === 0 || selectedTargetCodes.length === 0) return;
+
+    translateAbortRef.current?.abort();
+    const controller = new AbortController();
+    translateAbortRef.current = controller;
+
+    setIsTranslating(true);
+    setTranslationError(null);
+
+    try {
+      const cuesToTranslate = result.cues.slice(0, MAX_TRANSLATE_CUES);
+      const response = await fetch('/api/subtitles/translate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          cues: cuesToTranslate,
+          sourceLanguage: result.languageCode,
+          targetLanguages: selectedTargetCodes,
+          style: translationStyle,
+          videoTitle: result.title,
+        }),
+        signal: controller.signal,
+      });
+
+      const payload = (await response.json().catch(() => null)) as {
+        translations?: TranslatedSubtitleTrack[];
+        error?: unknown;
+      } | null;
+
+      if (!response.ok || !Array.isArray(payload?.translations) || payload.translations.length === 0) {
+        setTranslationError(
+          extractErrorMessage(
+            payload?.error ?? payload,
+            `Subtitle translation failed (status ${response.status}).`
+          )
+        );
+        return;
+      }
+
+      setTranslatedTracks((prev) => {
+        const next = { ...prev };
+        for (const track of payload.translations ?? []) {
+          if (track?.languageCode && Array.isArray(track.cues) && track.cues.length > 0) {
+            next[track.languageCode] = track;
+          }
+        }
+        return next;
+      });
+
+      const firstNew = payload.translations[0];
+      if (firstNew?.languageCode) {
+        setActiveTrackKey(firstNew.languageCode);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+      setTranslationError(
+        extractErrorMessage(error, 'Unable to reach the AI subtitle translation service right now.')
+      );
+    } finally {
+      setIsTranslating(false);
+    }
+  }
+
+  function downloadCueFile(
+    cues: SubtitleCue[],
+    format: SubtitleFormat,
+    filename: string,
+    toastLabel: string
+  ) {
+    const content = format === 'vtt' ? formatCuesToVtt(cues) : formatCuesToSrt(cues);
     const mimeType =
       format === 'vtt' ? 'text/vtt;charset=utf-8' : 'application/x-subrip;charset=utf-8';
     const blob = new Blob([content], { type: mimeType });
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = objectUrl;
-    link.download = buildSubtitleFilename(result.title, result.languageCode, format);
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -288,11 +429,58 @@ export function SubtitleDownloaderSection({
     }, 10_000);
 
     onDownloadStart(
-      `${format.toUpperCase()} subtitles (${result.languageCode})`,
-      activeVideo && activeVideo.videoId === result.videoId
-        ? activeVideo
-        : undefined
+      toastLabel,
+      result && activeVideo && activeVideo.videoId === result.videoId ? activeVideo : undefined
     );
+  }
+
+  function triggerExportDownload(format: SubtitleFormat) {
+    if (!result || activeSourceCues.length === 0) return;
+    const cuesToExport =
+      searchQuery.trim() && filteredCues.length > 0 ? filteredCues : activeSourceCues;
+    const activeLangCode = activeTranslatedTrack
+      ? activeTranslatedTrack.languageCode
+      : result.languageCode;
+    const isBilingualExport = Boolean(activeTranslatedTrack && bilingualMode);
+    const filename = buildTranslatedSubtitleFilename(
+      result.title,
+      result.languageCode,
+      activeLangCode,
+      format,
+      isBilingualExport
+    );
+    const label = activeTranslatedTrack
+      ? `${format.toUpperCase()} subtitles (${activeTranslatedTrack.languageLabel}${isBilingualExport ? ' bilingual' : ''})`
+      : `${format.toUpperCase()} subtitles (${result.languageCode})`;
+    downloadCueFile(cuesToExport, format, filename, label);
+  }
+
+  function handleExportAllTranslated() {
+    if (!result) return;
+    const tracks = Object.values(translatedTracks);
+    if (tracks.length === 0) return;
+    tracks.forEach((track, idx) => {
+      const cuesToExport = bilingualMode
+        ? buildBilingualCues(result.cues.slice(0, track.cues.length), track.cues)
+        : track.cues;
+      const filename = buildTranslatedSubtitleFilename(
+        result.title,
+        result.languageCode,
+        track.languageCode,
+        'srt',
+        bilingualMode
+      );
+      window.setTimeout(() => {
+        downloadCueFile(
+          cuesToExport,
+          'srt',
+          filename,
+          idx === 0
+            ? `SRT batch (${tracks.length} translated languages)`
+            : `SRT subtitles (${track.languageLabel})`
+        );
+      }, idx * 180);
+    });
   }
 
   async function handleCopyTranscript() {
@@ -351,7 +539,7 @@ export function SubtitleDownloaderSection({
             Subtitle &amp; Transcript Downloader
           </h2>
           <p className="text-sm text-[#94A3B8] leading-relaxed">
-            Fetch official closed captions (CC) or auto-generated transcripts from any YouTube video, search cues inline, and export clean <span className="font-mono text-[#E2E8F0]">.SRT</span> or <span className="font-mono text-[#E2E8F0]">.VTT</span> files.
+            Fetch official closed captions (CC) or auto-generated transcripts from any YouTube video, translate into multiple target languages with AI, and export clean <span className="font-mono text-[#E2E8F0]">.SRT</span> or <span className="font-mono text-[#E2E8F0]">.VTT</span> files.
           </p>
         </div>
 
@@ -577,9 +765,9 @@ export function SubtitleDownloaderSection({
               </p>
             </div>
             <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-white">SRT &amp; WebVTT Export</p>
+              <p className="text-xs font-semibold text-white">AI Multi-Language Translation</p>
               <p className="text-xs text-[#94A3B8] leading-relaxed">
-                Inspect formatted SubRip (.srt) and WebVTT (.vtt) output, search dialogue cues, and download cleanly.
+                Translate subtitles into up to 5 languages at once with preserved timestamps, bilingual viewing, and ready-to-use .SRT/.VTT exports.
               </p>
             </div>
           </div>
@@ -597,9 +785,19 @@ export function SubtitleDownloaderSection({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#94A3B8]">
                   <span className="text-[#CBD5E1]">{result.channelName}</span>
                   <span aria-hidden="true">·</span>
-                  <span className="text-[#E2E8F0] font-medium">{sourceDescription}</span>
+                  <span className="text-[#E2E8F0] font-medium">
+                    {activeTranslatedTrack
+                      ? `AI Translated → ${activeTranslatedTrack.languageLabel}${bilingualMode ? ' (Bilingual)' : ''}`
+                      : sourceDescription}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono text-[#CBD5E1]">{result.languageCode}</span>
+                  <span className="font-mono text-[#CBD5E1]">
+                    {activeTranslatedTrack
+                      ? bilingualMode
+                        ? `${activeTranslatedTrack.languageCode}+${result.languageCode}`
+                        : activeTranslatedTrack.languageCode
+                      : result.languageCode}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">{stats.cueCount} cues</span>
                   <span aria-hidden="true">·</span>
@@ -685,6 +883,30 @@ export function SubtitleDownloaderSection({
                 })}
               </div>
             )}
+
+            {/* AI Multi-Language Subtitle Translation Controls */}
+            <SubtitleTranslationBar
+              sourceLanguage={result.languageCode}
+              cueCount={result.cues.length}
+              selectedTargetCodes={selectedTargetCodes}
+              onToggleTargetCode={handleToggleTargetCode}
+              onAddTargetCode={handleAddTargetCode}
+              onClearTargets={() => {
+                setSelectedTargetCodes([]);
+                setTranslationError(null);
+              }}
+              style={translationStyle}
+              onStyleChange={setTranslationStyle}
+              isTranslating={isTranslating}
+              errorMessage={translationError}
+              onTranslate={() => void handleTranslateSubtitles()}
+              translatedTracks={translatedTracks}
+              activeTrackKey={activeTrackKey}
+              onSelectTrackKey={setActiveTrackKey}
+              bilingualMode={bilingualMode}
+              onBilingualModeChange={setBilingualMode}
+              onExportAllTranslated={handleExportAllTranslated}
+            />
 
             {/* Search & Preview Format Controls */}
             <div className="p-5 sm:p-6 space-y-4">
@@ -804,20 +1026,39 @@ export function SubtitleDownloaderSection({
                   data-testid="subtitle-cue-list"
                   className="max-h-80 overflow-y-auto border border-[#1E2636] rounded-lg divide-y divide-[#1E2636] bg-[#0B0F17]"
                 >
-                  {filteredCues.map((cue, index) => (
-                    <div
-                      key={`${index}-${cue.startSec}-${cue.endSec}`}
-                      className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4 text-xs hover:bg-[#111827] transition-colors"
-                    >
-                      <span className="font-mono text-[#94A3B8] tabular-nums shrink-0">
-                        {formatSubtitleTimestamp(cue.startSec, '.').slice(0, 8)} –{' '}
-                        {formatSubtitleTimestamp(cue.endSec, '.').slice(0, 8)}
-                      </span>
-                      <span className="text-[#E2E8F0] leading-relaxed whitespace-pre-line">
-                        {cue.text}
-                      </span>
-                    </div>
-                  ))}
+                  {filteredCues.map((cue, index) => {
+                    const isBilingualCue = Boolean(activeTranslatedTrack && bilingualMode);
+                    const lines = isBilingualCue ? cue.text.split('\n') : [cue.text];
+                    const primaryLine = lines[0] ?? cue.text;
+                    const secondaryLine = isBilingualCue && lines.length > 1 ? lines.slice(1).join('\n') : null;
+
+                    return (
+                      <div
+                        key={`${index}-${cue.startSec}-${cue.endSec}`}
+                        className="px-4 py-2.5 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4 text-xs hover:bg-[#111827] transition-colors"
+                      >
+                        <span className="font-mono text-[#94A3B8] tabular-nums shrink-0">
+                          {formatSubtitleTimestamp(cue.startSec, '.').slice(0, 8)} –{' '}
+                          {formatSubtitleTimestamp(cue.endSec, '.').slice(0, 8)}
+                        </span>
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <span
+                            dir={activeTranslatedTrack?.rtl ? 'rtl' : undefined}
+                            className={`block text-[#E2E8F0] leading-relaxed whitespace-pre-line ${
+                              activeTranslatedTrack?.rtl ? 'text-right' : ''
+                            }`}
+                          >
+                            {primaryLine}
+                          </span>
+                          {secondaryLine && (
+                            <span className="block text-[#94A3B8] leading-relaxed whitespace-pre-line">
+                              {secondaryLine}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <pre

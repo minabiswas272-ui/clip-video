@@ -2,8 +2,10 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AlertCircle, RotateCcw } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { AppLockScreen } from './components/AppLockScreen';
 import { ARGalleryModal } from './components/ARGalleryModal';
 import { BatchQueuePanel, type BatchQueueItem } from './components/BatchQueuePanel';
+import { BiometricLockModal } from './components/BiometricLockModal';
 import { DecisionStudioSection } from './components/DecisionStudioSection';
 import {
   DocumentAnalyzerSection,
@@ -16,6 +18,7 @@ import { InfoSections } from './components/InfoSections';
 import { LinkVerifyPanel, type VerifyStatus } from './components/LinkVerifyPanel';
 import { LoadingSkeleton } from './components/LoadingSkeleton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PlaylistAnalyticsSection } from './components/PlaylistAnalyticsSection';
 import { SavedVideosSection } from './components/SavedVideosSection';
 import {
   ScheduleDownloadModal,
@@ -33,6 +36,12 @@ import {
   type PlaylistFeedResult,
   shouldAutoSwitchToBatch,
 } from './lib/batch';
+import {
+  type BiometricLockConfig,
+  loadBiometricLockConfig,
+  saveBiometricLockConfig,
+  shouldAutoLockOnIdle,
+} from './lib/biometricLock';
 import {
   buildDownloadTargets,
   buildNoEmbedUrl,
@@ -60,7 +69,9 @@ import {
   buildApiDownloadUrl,
   type EnrichedVideoInfo,
   extractMediaInfoFromPlayerResponse,
+  type VideoFormatKey,
 } from './lib/mediaExtractor';
+import { getResolutionTierLabel } from './lib/playlistAnalytics';
 import {
   removeVideoBookmark,
   type SavedVideoRecord,
@@ -171,6 +182,16 @@ export default function App() {
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [decisionHandoff, setDecisionHandoff] = useState<DocumentDecisionHandoff | null>(null);
 
+  const [lockConfig, setLockConfig] = useState<BiometricLockConfig>(() =>
+    loadBiometricLockConfig()
+  );
+  const [isLockModalOpen, setIsLockModalOpen] = useState(false);
+  const [analyticsTrigger, setAnalyticsTrigger] = useState(0);
+  const [isAppLocked, setIsAppLocked] = useState<boolean>(() => {
+    const initialLock = loadBiometricLockConfig();
+    return initialLock.enabled && initialLock.autoLockMinutes !== -1;
+  });
+
   const inputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -180,6 +201,84 @@ export default function App() {
   const copyTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const triggeredJobIdsRef = useRef<Set<string>>(new Set());
+  const lastActivityMsRef = useRef<number>(Date.now());
+
+  useEffect(() => {
+    saveBiometricLockConfig(lockConfig);
+  }, [lockConfig]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const current = new URL(window.location.href);
+      if (current.searchParams.get('openLock') === '1') {
+        setIsLockModalOpen(true);
+        current.searchParams.delete('openLock');
+        window.history.replaceState({}, '', `${current.pathname}${current.search}${current.hash}`);
+      }
+    } catch {
+      // Ignore URL parse issues
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!lockConfig.enabled || isAppLocked) return;
+
+    lastActivityMsRef.current = Date.now();
+    const recordActivity = () => {
+      lastActivityMsRef.current = Date.now();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden && lockConfig.lockOnTabHidden) {
+        setIsAppLocked(true);
+      }
+    };
+
+    window.addEventListener('pointerdown', recordActivity, { passive: true });
+    window.addEventListener('keydown', recordActivity, { passive: true });
+    window.addEventListener('touchstart', recordActivity, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    const idleInterval = window.setInterval(() => {
+      if (shouldAutoLockOnIdle(lockConfig, lastActivityMsRef.current, Date.now())) {
+        setIsAppLocked(true);
+      }
+    }, 10_000);
+
+    return () => {
+      window.removeEventListener('pointerdown', recordActivity);
+      window.removeEventListener('keydown', recordActivity);
+      window.removeEventListener('touchstart', recordActivity);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(idleInterval);
+    };
+  }, [lockConfig, isAppLocked]);
+
+  const handleUpdateLockConfig = (next: BiometricLockConfig) => {
+    setLockConfig(next);
+    if (!next.enabled) {
+      setIsAppLocked(false);
+    }
+  };
+
+  const handleLockNow = () => {
+    const hasProtection =
+      lockConfig.credentials.length > 0 || Boolean(lockConfig.pinHash && lockConfig.pinSalt);
+    if (!hasProtection) {
+      setIsLockModalOpen(true);
+      return;
+    }
+    setIsLockModalOpen(false);
+    setIsAppLocked(true);
+  };
+
+  const handleUnlockSuccess = (nextConfig: BiometricLockConfig) => {
+    lastActivityMsRef.current = Date.now();
+    setLockConfig(nextConfig);
+    setIsAppLocked(false);
+    setToastMessage('ClipVault unlocked.');
+  };
 
   const parsedInfo = useMemo(() => parseYouTubeUrl(url), [url]);
   const detectedUniversalLabel = useMemo(() => {
@@ -1084,6 +1183,26 @@ export default function App() {
     setIsScheduleModalOpen(true);
   }
 
+  function handleScheduleFromAnalytics(videos: VideoPreviewData[], formatKey: VideoFormatKey) {
+    if (videos.length === 0) return;
+    const formatLabel = `${getResolutionTierLabel(formatKey)} MP4`;
+    const drafts: ScheduleDraftItem[] = videos.map((video) => ({
+      title: video.title,
+      sourceUrl: video.canonicalUrl,
+      downloadUrl: buildApiDownloadUrl(video.videoId, formatKey),
+      formatLabel,
+      platformName: 'YouTube',
+    }));
+    setEditingScheduleJob(null);
+    setScheduleDrafts(drafts);
+    setIsScheduleModalOpen(true);
+  }
+
+  function handleOpenPlaylistAnalytics() {
+    setAnalyticsTrigger((prev) => prev + 1);
+    document.getElementById('playlist-analytics')?.scrollIntoView({ behavior: 'smooth' });
+  }
+
   function handleOpenManualSchedule() {
     setEditingScheduleJob(null);
     setScheduleDrafts([]);
@@ -1508,9 +1627,12 @@ export default function App() {
           authReady={authReady}
           user={user}
           scheduledCount={activeScheduledCount}
+          isLockEnabled={lockConfig.enabled}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
           onOpenAR={() => setIsAROpen(true)}
+          onOpenLockSettings={() => setIsLockModalOpen(true)}
+          onLockNow={handleLockNow}
         />
 
         <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
@@ -1675,12 +1797,23 @@ export default function App() {
                 onExportSelectedTxt={handleExportSelectedTxt}
                 onSaveSelected={(sel) => void handleBulkSaveSelected(sel)}
                 onScheduleSelected={handleOpenBatchSchedule}
+                onOpenAnalytics={handleOpenPlaylistAnalytics}
                 onDownloadStart={handleDownloadStart}
                 onCobaltDownload={handleCobaltDownload}
                 onClearQueue={handleClearBatchQueue}
               />
             )}
           </section>
+
+          <PlaylistAnalyticsSection
+            batchTitle={batchTitle}
+            batchItems={batchItems}
+            savedVideos={savedVideos}
+            autoAnalyzeTrigger={analyticsTrigger}
+            onInspectVideo={handlePreviewBatchItem}
+            onScheduleBulk={handleScheduleFromAnalytics}
+            onDownloadStart={handleDownloadStart}
+          />
 
           <DocumentAnalyzerSection
             onInspectUrlInDownloader={handleInspectUrlFromDocument}
@@ -1762,6 +1895,21 @@ export default function App() {
           editingJob={editingScheduleJob}
           offPeakConfig={offPeakConfig}
           onConfirm={handleConfirmSchedule}
+        />
+        <BiometricLockModal
+          isOpen={isLockModalOpen}
+          config={lockConfig}
+          userEmail={user?.email ?? null}
+          onClose={() => setIsLockModalOpen(false)}
+          onUpdateConfig={handleUpdateLockConfig}
+          onLockNow={handleLockNow}
+          onToast={(msg) => setToastMessage(msg)}
+        />
+        <AppLockScreen
+          isLocked={isAppLocked}
+          config={lockConfig}
+          onUnlockSuccess={handleUnlockSuccess}
+          onConfigChange={setLockConfig}
         />
       </div>
     </MotionConfig>

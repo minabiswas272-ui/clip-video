@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   BookmarkPlus,
   CalendarClock,
   Captions,
@@ -46,6 +47,7 @@ interface BatchQueuePanelProps {
   onExportSelectedTxt: (selected: VideoPreviewData[]) => void;
   onSaveSelected: (selected: VideoPreviewData[]) => void;
   onScheduleSelected?: (selected: VideoPreviewData[]) => void;
+  onOpenAnalytics?: () => void;
   onDownloadStart: (label: string, video?: VideoPreviewData) => void;
   onCobaltDownload: (canonicalUrl: string) => void;
   onClearQueue: () => void;
@@ -65,6 +67,7 @@ export function BatchQueuePanel({
   onExportSelectedTxt,
   onSaveSelected,
   onScheduleSelected,
+  onOpenAnalytics,
   onDownloadStart,
   onCobaltDownload,
   onClearQueue,
@@ -183,6 +186,17 @@ export function BatchQueuePanel({
               >
                 <CalendarClock className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
                 <span>Schedule Off-Peak ({selectedItems.length})</span>
+              </button>
+            )}
+
+            {onOpenAnalytics && (
+              <button
+                type="button"
+                onClick={onOpenAnalytics}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3.5 py-2 bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-xs font-semibold text-white rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <span>Playlist Analytics</span>
               </button>
             )}
 

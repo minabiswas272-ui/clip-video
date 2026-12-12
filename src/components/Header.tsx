@@ -1,5 +1,5 @@
 import { type User } from 'firebase/auth';
-import { LogIn, LogOut, Sparkles } from 'lucide-react';
+import { Fingerprint, Lock, LogIn, LogOut, Sparkles } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SpeedTestWidget } from './SpeedTestWidget';
 
@@ -7,18 +7,24 @@ interface HeaderProps {
   authReady: boolean;
   user: User | null;
   scheduledCount?: number;
+  isLockEnabled?: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
   onOpenAR: () => void;
+  onOpenLockSettings: () => void;
+  onLockNow: () => void;
 }
 
 export function Header({
   authReady,
   user,
   scheduledCount = 0,
+  isLockEnabled = false,
   onSignIn,
   onSignOut,
   onOpenAR,
+  onOpenLockSettings,
+  onLockNow,
 }: HeaderProps) {
   const shortName =
     user?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'Account';
@@ -48,13 +54,19 @@ export function Header({
 
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-6 text-sm font-medium text-[#94A3B8]"
+          className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium text-[#94A3B8]"
         >
           <a
             href="#downloader"
             className="hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 py-1 hover:underline underline-offset-4"
           >
             Downloader
+          </a>
+          <a
+            href="#playlist-analytics"
+            className="hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 py-1 hover:underline underline-offset-4"
+          >
+            Analytics
           </a>
           <a
             href="#doc-analyzer"
@@ -82,20 +94,52 @@ export function Header({
           </a>
         </nav>
 
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenLockSettings}
+            aria-label="Fingerprint and Face Lock settings"
+            title="Fingerprint & Face Lock"
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold rounded-lg border transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+              isLockEnabled
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25'
+                : 'text-white bg-[#161E2E] hover:bg-[#1E293D] border-[#263147]'
+            }`}
+          >
+            <Fingerprint
+              className={`w-3.5 h-3.5 ${isLockEnabled ? 'text-emerald-400' : 'text-[#EF4444]'}`}
+              aria-hidden="true"
+            />
+            <span className="hidden lg:inline">{isLockEnabled ? 'Lock On' : 'App Lock'}</span>
+          </button>
+
+          {isLockEnabled && (
+            <button
+              type="button"
+              onClick={onLockNow}
+              aria-label="Lock ClipVault now"
+              title="Lock ClipVault now"
+              className="inline-flex items-center justify-center min-h-[36px] sm:min-h-[40px] px-2 sm:px-2.5 py-1.5 sm:py-2 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-lg transition-colors duration-150 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenAR}
             aria-label="Open AR 3D Gallery"
-            className="inline-flex items-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-2 text-xs font-semibold text-white bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+            title="AR 3D Gallery"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold text-white bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
-            <span className="hidden sm:inline">AR 3D Gallery</span>
-            <span className="sm:hidden">AR</span>
+            <span className="hidden sm:inline">AR</span>
           </button>
 
           <SpeedTestWidget />
-          <PWAInstallButton />
+          <span className="hidden sm:inline-flex">
+            <PWAInstallButton />
+          </span>
           {!authReady ? (
             <div className="h-9 sm:h-10 w-16 sm:w-24 rounded-lg bg-[#161E2E] animate-pulse" />
           ) : user ? (
