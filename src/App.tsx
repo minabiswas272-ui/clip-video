@@ -1903,7 +1903,7 @@ export default function App() {
           onClose={() => setIsLockModalOpen(false)}
           onUpdateConfig={handleUpdateLockConfig}
           onLockNow={handleLockNow}
-          onToast={(msg) => setToastMessage(msg)}
+          onToast={showToast}
         />
         <AppLockScreen
           isLocked={isAppLocked}

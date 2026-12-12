@@ -24,6 +24,10 @@ function tryParseJsonString(text: string): unknown {
   return null;
 }
 
+function isObjectCoercionString(text: string): boolean {
+  return /^\[object\s+[^\]]+\]$/i.test(text) || /^object\s*,\s*object$/i.test(text);
+}
+
 function extractInternal(raw: unknown, depth: number): string | null {
   if (depth > MAX_ERROR_DEPTH || raw === null || raw === undefined) {
     return null;
@@ -31,7 +35,7 @@ function extractInternal(raw: unknown, depth: number): string | null {
 
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (!trimmed) return null;
+    if (!trimmed || isObjectCoercionString(trimmed)) return null;
 
     // Unwrap JSON-stringified API errors (e.g. Gemini SDK or Cloud proxy error bodies)
     const parsed = tryParseJsonString(trimmed);
@@ -66,6 +70,8 @@ function extractInternal(raw: unknown, depth: number): string | null {
       'error',
       'detail',
       'error_description',
+      'errorMessage',
+      'description',
       'reason',
       'statusText',
       'status',
@@ -81,7 +87,7 @@ function extractInternal(raw: unknown, depth: number): string | null {
 
     if (typeof record.code === 'number' || typeof record.code === 'string') {
       const codeStr = String(record.code).trim();
-      if (codeStr) {
+      if (codeStr && !isObjectCoercionString(codeStr)) {
         return `Request failed (error code ${codeStr}).`;
       }
     }

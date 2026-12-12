@@ -96,6 +96,16 @@ describe('extractErrorMessage', () => {
     assert.equal(typeof result, 'string');
     assert.equal(result, 'Safe fallback');
   });
+
+  it('rejects [object Object] and object, object strings and returns safe fallback', () => {
+    assert.equal(extractErrorMessage('[object Object]', 'Fallback'), 'Fallback');
+    assert.equal(extractErrorMessage(new Error('[object Object]'), 'Fallback'), 'Fallback');
+    assert.equal(extractErrorMessage('object, object', 'Fallback'), 'Fallback');
+    assert.equal(
+      extractErrorMessage({ error: { message: '[object Object]' } }, 'Fallback'),
+      'Fallback'
+    );
+  });
 });
 
 describe('toSafeString', () => {

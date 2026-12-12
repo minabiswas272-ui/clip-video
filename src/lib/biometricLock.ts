@@ -3,6 +3,8 @@
  * + Salted PBKDF2-SHA256 Recovery PIN & Auto-Lock state engine.
  */
 
+import { extractErrorMessage } from './errorUtils';
+
 export type BiometricCredentialType = 'fingerprint' | 'face';
 
 export type AutoLockTimeoutMinutes = 0 | 1 | 5 | 15 | -1;
@@ -383,47 +385,74 @@ export async function detectBiometricSupport(): Promise<BiometricSupportInfo> {
   };
 }
 
-function mapWebAuthnError(error: unknown, action: 'enroll' | 'unlock'): string {
-  if (error instanceof DOMException) {
-    if (error.name === 'NotAllowedError') {
-      return action === 'enroll'
-        ? 'Biometric enrollment was canceled or blocked by the browser. If you are inside an embedded preview, open ClipVault in a standalone tab or use your Recovery PIN.'
-        : 'Biometric verification was canceled or timed out. Try again or unlock with your Recovery PIN.';
-    }
-    if (error.name === 'SecurityError') {
-      return 'Browser security policy blocked biometric prompts in this embedded frame. Open ClipVault directly in a browser tab or unlock with your Recovery PIN.';
-    }
-    if (error.name === 'InvalidStateError') {
-      return 'This device biometric sensor is already registered for ClipVault.';
-    }
-    if (error.name === 'NotSupportedError') {
-      return 'This device or browser does not expose a hardware Fingerprint or Face authenticator. Use your Recovery PIN instead.';
-    }
+function readErrorName(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const candidate = (error as { name?: unknown }).name;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null;
+}
+
+export function mapWebAuthnError(error: unknown, action: 'enroll' | 'unlock'): string {
+  const errorName = readErrorName(error);
+  if (errorName === 'NotAllowedError') {
+    return action === 'enroll'
+      ? 'Biometric enrollment was canceled or blocked by the browser. If you are inside an embedded preview, open ClipVault in a standalone tab or use your Recovery PIN.'
+      : 'Biometric verification was canceled or timed out. Try again or unlock with your Recovery PIN.';
   }
-  if (error instanceof Error && error.message.trim()) {
-    return error.message.trim();
+  if (errorName === 'SecurityError') {
+    return 'Browser security policy blocked biometric prompts in this embedded frame. Open ClipVault directly in a browser tab or unlock with your Recovery PIN.';
   }
-  return action === 'enroll'
-    ? 'Unable to register device biometrics right now.'
-    : 'Biometric unlock failed. Try again or use your Recovery PIN.';
+  if (errorName === 'InvalidStateError') {
+    return 'This device biometric sensor is already registered for ClipVault.';
+  }
+  if (errorName === 'NotSupportedError') {
+    return 'This device or browser does not expose a hardware Fingerprint or Face authenticator. Use your Recovery PIN instead.';
+  }
+  if (errorName === 'AbortError') {
+    return action === 'enroll'
+      ? 'Biometric setup prompt was canceled. Tap Enroll again or set a Recovery PIN below.'
+      : 'Biometric prompt was canceled. Try again or enter your Recovery PIN.';
+  }
+  if (errorName === 'TimeoutError') {
+    return 'Timed out waiting for the device Fingerprint or Face sensor. Make sure your device screen lock is enabled and try again.';
+  }
+  if (errorName === 'ConstraintError' || errorName === 'UnknownError') {
+    return 'Your device could not complete Fingerprint or Face verification in this browser session. Make sure device screen lock / biometrics are set up, or use your Recovery PIN.';
+  }
+
+  const fallback =
+    action === 'enroll'
+      ? 'Unable to register device biometrics right now. Try opening ClipVault in your main browser tab or use a Recovery PIN.'
+      : 'Biometric unlock failed. Try again or use your Recovery PIN.';
+
+  return extractErrorMessage(error, fallback);
 }
 
 async function requestServerChallenge(
-  flow: 'register' | 'authenticate'
+  flow: 'register' | 'authenticate',
+  signal?: AbortSignal
 ): Promise<{ challengeId: string; challenge: string }> {
   const response = await fetch('/api/biometric/challenge', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ flow }),
+    signal,
   });
   const payload = (await response.json().catch(() => null)) as {
-    challengeId?: string;
-    challenge?: string;
-    error?: string;
+    challengeId?: unknown;
+    challenge?: unknown;
+    error?: unknown;
   } | null;
 
-  if (!response.ok || !payload?.challengeId || !payload?.challenge) {
-    throw new Error(payload?.error || 'Could not initialize cryptographic biometric challenge.');
+  if (
+    !response.ok ||
+    typeof payload?.challengeId !== 'string' ||
+    typeof payload?.challenge !== 'string' ||
+    !payload.challengeId ||
+    !payload.challenge
+  ) {
+    throw new Error(
+      extractErrorMessage(payload, 'Could not initialize cryptographic biometric challenge.')
+    );
   }
   return { challengeId: payload.challengeId, challenge: payload.challenge };
 }
@@ -431,7 +460,8 @@ async function requestServerChallenge(
 async function verifyServerChallenge(
   challengeId: string,
   flow: 'register' | 'authenticate',
-  clientDataJSON: ArrayBuffer
+  clientDataJSON: ArrayBuffer,
+  signal?: AbortSignal
 ): Promise<void> {
   const response = await fetch('/api/biometric/verify', {
     method: 'POST',
@@ -441,37 +471,82 @@ async function verifyServerChallenge(
       flow,
       clientDataJSON: bytesToBase64Url(new Uint8Array(clientDataJSON)),
     }),
+    signal,
   });
-  const payload = (await response.json().catch(() => null)) as { verified?: boolean; error?: string } | null;
-  if (!response.ok || !payload?.verified) {
-    throw new Error(payload?.error || 'Server failed to verify biometric response.');
+  const payload = (await response.json().catch(() => null)) as {
+    verified?: unknown;
+    error?: unknown;
+  } | null;
+  if (!response.ok || payload?.verified !== true) {
+    throw new Error(
+      extractErrorMessage(payload, 'Server failed to verify biometric response.')
+    );
   }
+}
+
+function createCombinedSignal(externalSignal?: AbortSignal, timeoutMs = 45_000): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => {
+    controller.abort(new DOMException('Biometric prompt timed out.', 'TimeoutError'));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(
+      externalSignal?.reason ?? new DOMException('Biometric prompt canceled.', 'AbortError')
+    );
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    },
+  };
 }
 
 export async function enrollPlatformBiometric(
   type: BiometricCredentialType,
   customLabel?: string,
-  userIdentifier?: string
+  userIdentifier?: string,
+  signal?: AbortSignal
 ): Promise<EnrolledBiometricCredential> {
   if (typeof window === 'undefined' || typeof PublicKeyCredential === 'undefined' || !navigator.credentials?.create) {
     throw new Error('This browser does not support WebAuthn Fingerprint or Face Lock.');
   }
 
+  const { signal: combinedSignal, cleanup } = createCombinedSignal(signal, 45_000);
+
   try {
-    const { challengeId, challenge } = await requestServerChallenge('register');
+    const { challengeId, challenge } = await requestServerChallenge('register', combinedSignal);
     const userIdBytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
     const displayName = userIdentifier?.trim() || 'ClipVault Owner';
     const label =
       customLabel?.trim() ||
-      (type === 'face' ? `Face Lock (${detectDeviceBiometricLabel()})` : `Fingerprint (${detectDeviceBiometricLabel()})`);
+      (type === 'face'
+        ? `Face Lock (${detectDeviceBiometricLabel()})`
+        : `Fingerprint (${detectDeviceBiometricLabel()})`);
+
+    const rp: PublicKeyCredentialRpEntity = window.location.hostname
+      ? { name: 'ClipVault', id: window.location.hostname }
+      : { name: 'ClipVault' };
 
     const credential = (await navigator.credentials.create({
+      signal: combinedSignal,
       publicKey: {
         challenge: base64UrlToBytes(challenge).buffer as ArrayBuffer,
-        rp: {
-          name: 'ClipVault',
-          id: window.location.hostname,
-        },
+        rp,
         user: {
           id: userIdBytes.buffer as ArrayBuffer,
           name: displayName,
@@ -486,7 +561,7 @@ export async function enrollPlatformBiometric(
           userVerification: 'required',
           residentKey: 'preferred',
         },
-        timeout: 60_000,
+        timeout: 45_000,
         attestation: 'none',
       },
     })) as PublicKeyCredential | null;
@@ -495,7 +570,12 @@ export async function enrollPlatformBiometric(
       throw new Error('Biometric registration returned no credential.');
     }
 
-    await verifyServerChallenge(challengeId, 'register', credential.response.clientDataJSON);
+    await verifyServerChallenge(
+      challengeId,
+      'register',
+      credential.response.clientDataJSON,
+      combinedSignal
+    );
 
     return {
       id: bytesToBase64Url(new Uint8Array(credential.rawId)),
@@ -505,13 +585,19 @@ export async function enrollPlatformBiometric(
       lastUsedAt: null,
     };
   } catch (error) {
+    if (combinedSignal.aborted && readErrorName(combinedSignal.reason)) {
+      throw new Error(mapWebAuthnError(combinedSignal.reason, 'enroll'));
+    }
     throw new Error(mapWebAuthnError(error, 'enroll'));
+  } finally {
+    cleanup();
   }
 }
 
 export async function authenticatePlatformBiometric(
   credentials: EnrolledBiometricCredential[],
-  preferredType?: BiometricCredentialType
+  preferredType?: BiometricCredentialType,
+  signal?: AbortSignal
 ): Promise<{ credentialId: string }> {
   if (typeof window === 'undefined' || typeof PublicKeyCredential === 'undefined' || !navigator.credentials?.get) {
     throw new Error('Biometric verification is unavailable in this browser.');
@@ -526,15 +612,18 @@ export async function authenticatePlatformBiometric(
     throw new Error('No biometric passkey is enrolled yet. Set up Fingerprint or Face Lock in settings.');
   }
 
+  const { signal: combinedSignal, cleanup } = createCombinedSignal(signal, 45_000);
+
   try {
-    const { challengeId, challenge } = await requestServerChallenge('authenticate');
+    const { challengeId, challenge } = await requestServerChallenge('authenticate', combinedSignal);
 
     const assertion = (await navigator.credentials.get({
+      signal: combinedSignal,
       publicKey: {
         challenge: base64UrlToBytes(challenge).buffer as ArrayBuffer,
-        rpId: window.location.hostname,
+        ...(window.location.hostname ? { rpId: window.location.hostname } : {}),
         userVerification: 'required',
-        timeout: 60_000,
+        timeout: 45_000,
         allowCredentials: candidates.map((cred) => ({
           type: 'public-key',
           id: base64UrlToBytes(cred.id).buffer as ArrayBuffer,
@@ -547,12 +636,22 @@ export async function authenticatePlatformBiometric(
       throw new Error('Biometric verification did not complete.');
     }
 
-    await verifyServerChallenge(challengeId, 'authenticate', assertion.response.clientDataJSON);
+    await verifyServerChallenge(
+      challengeId,
+      'authenticate',
+      assertion.response.clientDataJSON,
+      combinedSignal
+    );
 
     return {
       credentialId: bytesToBase64Url(new Uint8Array(assertion.rawId)),
     };
   } catch (error) {
+    if (combinedSignal.aborted && readErrorName(combinedSignal.reason)) {
+      throw new Error(mapWebAuthnError(combinedSignal.reason, 'unlock'));
+    }
     throw new Error(mapWebAuthnError(error, 'unlock'));
+  } finally {
+    cleanup();
   }
 }

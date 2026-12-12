@@ -61,14 +61,22 @@ export function isBlockedStaticPath(rawPath: string): boolean {
 }
 
 export function sanitizeErrorMessage(raw: unknown, fallback = 'Internal server error.'): string {
-  const text =
+  const candidate =
     typeof raw === 'string'
       ? raw
       : raw instanceof Error
         ? raw.message
-        : '';
-  const trimmed = text.trim();
-  if (!trimmed) return fallback;
+        : raw && typeof raw === 'object'
+          ? typeof (raw as { message?: unknown }).message === 'string'
+            ? ((raw as { message: string }).message)
+            : typeof (raw as { error?: unknown }).error === 'string'
+              ? ((raw as { error: string }).error)
+              : ''
+          : '';
+  const trimmed = candidate.trim();
+  if (!trimmed || /^\[object\s+[^\]]+\]$/i.test(trimmed) || /^object\s*,\s*object$/i.test(trimmed)) {
+    return fallback;
+  }
 
   let sanitized = trimmed;
   for (const [pattern, replacement] of REDACT_SECRET_PATTERNS) {

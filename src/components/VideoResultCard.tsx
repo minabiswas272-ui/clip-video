@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  AudioLines,
   BarChart3,
   Bookmark,
   BookmarkCheck,
@@ -37,8 +38,14 @@ import {
 import { type ScheduleDraftItem } from '../lib/downloadScheduler';
 import { QRCodeModal } from './QRCodeModal';
 import { AudioWaveformCutter } from './AudioWaveformCutter';
+import { AudioWaveformPreviewPlayer } from './AudioWaveformPreviewPlayer';
 import { VideoChaptersPanel } from './VideoChaptersPanel';
 import { VideoTrimmer } from './VideoTrimmer';
+import {
+  buildApiAudioPreviewUrl,
+  isPreviewableAudioFormat,
+  type PreviewableAudioFormatKey,
+} from '../lib/audioWaveform';
 import {
   buildYouTubeEmbedUrl,
   buildYouTubeTimestampUrl,
@@ -119,6 +126,9 @@ export function VideoResultCard({
   const [isQROpen, setIsQROpen] = useState(false);
   const [qrInitialOptionId, setQrInitialOptionId] = useState<string | null>(null);
   const [selectedBitrate, setSelectedBitrate] = useState<'320' | '192' | '128'>('320');
+  const [previewAudioFormat, setPreviewAudioFormat] =
+    useState<PreviewableAudioFormatKey>('mp3-320');
+  const [previewAutoLoadNonce, setPreviewAutoLoadNonce] = useState(0);
 
   const [aiSummaryStatus, setAiSummaryStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
   const [aiSummaryData, setAiSummaryData] = useState<{
@@ -153,6 +163,7 @@ export function VideoResultCard({
     setAiSummaryStatus('idle');
     setAiSummaryData(null);
     setAiSummaryError(null);
+    setPreviewAutoLoadNonce(0);
   }, [video.videoId, video.directStreamsAvailable, video.captionTracks]);
 
   function handleJumpToTimestamp(startSec: number, label: string) {
@@ -1094,7 +1105,13 @@ export function VideoResultCard({
                   id="audio-bitrate-select"
                   aria-label="Audio bitrate selector"
                   value={selectedBitrate}
-                  onChange={(e) => setSelectedBitrate(e.target.value as '320' | '192' | '128')}
+                  onChange={(e) => {
+                    const nextRate = e.target.value as '320' | '192' | '128';
+                    setSelectedBitrate(nextRate);
+                    if (previewAudioFormat.startsWith('mp3-')) {
+                      setPreviewAudioFormat(`mp3-${nextRate}` as PreviewableAudioFormatKey);
+                    }
+                  }}
                   className="min-h-[38px] px-3 py-1.5 bg-[#0B0F17] border border-[#263147] rounded-md text-xs font-semibold text-white focus:outline-none focus:border-[#EF4444]"
                 >
                   <option value="320">320 kbps (Ultra Quality MP3)</option>
@@ -1103,6 +1120,26 @@ export function VideoResultCard({
                 </select>
               </div>
             </div>
+
+            {video.audioFormats.length > 0 && (
+              <AudioWaveformPreviewPlayer
+                videoId={video.videoId}
+                videoTitle={video.title}
+                durationSeconds={video.durationSeconds}
+                directStreamsAvailable={video.directStreamsAvailable}
+                selectedFormatKey={previewAudioFormat}
+                clipStartSec={activeClipStart}
+                clipEndSec={activeClipEnd}
+                autoLoadNonce={previewAutoLoadNonce}
+                onFormatChange={(nextFormat) => {
+                  setPreviewAudioFormat(nextFormat);
+                  if (nextFormat === 'mp3-320') setSelectedBitrate('320');
+                  else if (nextFormat === 'mp3-192') setSelectedBitrate('192');
+                  else if (nextFormat === 'mp3-128') setSelectedBitrate('128');
+                }}
+                onDownloadStart={(label) => onDownloadStart(label)}
+              />
+            )}
 
             {video.audioFormats.length > 0 && (
               <AudioWaveformCutter
@@ -1115,8 +1152,13 @@ export function VideoResultCard({
                   setClipEndInput(end);
                 }}
                 audioPreviewUrl={
-                  video.audioFormats[0]
-                    ? buildApiDownloadUrl(video.videoId, video.audioFormats[0].formatKey, activeClipStart, activeClipEnd)
+                  video.directStreamsAvailable
+                    ? buildApiAudioPreviewUrl(
+                        video.videoId,
+                        previewAudioFormat,
+                        activeClipStart,
+                        activeClipEnd
+                      )
                     : undefined
                 }
               />
@@ -1140,6 +1182,9 @@ export function VideoResultCard({
                   const formatKeyToUse: AudioFormatKey = option.formatKey.startsWith('mp3-')
                     ? (`mp3-${selectedBitrate}` as AudioFormatKey)
                     : option.formatKey;
+                  const canPreviewRow = isPreviewableAudioFormat(option.formatKey);
+                  const isActivePreviewFormat =
+                    canPreviewRow && previewAudioFormat === option.formatKey;
                   const href = isAudioMirror
                     ? video.links.server2Url
                     : buildApiDownloadUrl(
@@ -1171,7 +1216,30 @@ export function VideoResultCard({
                           Fix Clip Range
                         </span>
                       ) : (
-                        <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+                          {canPreviewRow && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isPreviewableAudioFormat(option.formatKey)) {
+                                  setPreviewAudioFormat(option.formatKey);
+                                  if (option.formatKey === 'mp3-320') setSelectedBitrate('320');
+                                  else if (option.formatKey === 'mp3-192') setSelectedBitrate('192');
+                                  else if (option.formatKey === 'mp3-128') setSelectedBitrate('128');
+                                  setPreviewAutoLoadNonce((n) => n + 1);
+                                }
+                              }}
+                              aria-label={`Preview ${option.label} waveform`}
+                              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3 py-1.5 border text-xs font-semibold rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                                isActivePreviewFormat
+                                  ? 'bg-[#DC2626]/15 border-[#EF4444]/60 text-white'
+                                  : 'bg-[#161E2E] hover:bg-[#1E293D] border-[#263147] text-[#E2E8F0] hover:text-white'
+                              }`}
+                            >
+                              <AudioLines className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
+                              <span>Preview</span>
+                            </button>
+                          )}
                           {onScheduleDownload && (
                             <button
                               type="button"

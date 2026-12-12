@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type FormEvent, useEffect, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type AutoLockTimeoutMinutes,
   type BiometricCredentialType,
@@ -24,6 +24,7 @@ import {
   hashPinWithSalt,
   isValidPinFormat,
 } from '../lib/biometricLock';
+import { extractErrorMessage } from '../lib/errorUtils';
 
 interface BiometricLockModalProps {
   isOpen: boolean;
@@ -67,6 +68,7 @@ export function BiometricLockModal({
     kind: 'success' | 'error';
     text: string;
   } | null>(null);
+  const enrollAbortRef = useRef<AbortController | null>(null);
 
   const standaloneUrl = useMemo(
     () => (typeof window !== 'undefined' ? buildStandaloneBiometricUrl(window.location.href) : ''),
@@ -74,7 +76,11 @@ export function BiometricLockModal({
   );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      enrollAbortRef.current?.abort();
+      enrollAbortRef.current = null;
+      return;
+    }
     let active = true;
     setBiometricMessage(null);
     setPinMessage(null);
@@ -90,6 +96,8 @@ export function BiometricLockModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       active = false;
+      enrollAbortRef.current?.abort();
+      enrollAbortRef.current = null;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isOpen, onClose]);
@@ -117,14 +125,29 @@ export function BiometricLockModal({
   };
 
   const handleEnroll = async (type: BiometricCredentialType) => {
+    if (isBlockedByEmbeddedFrame) {
+      setBiometricMessage({
+        kind: 'error',
+        text: 'This embedded preview frame blocks OS Fingerprint and Face Lock prompts. Open ClipVault in a standalone browser tab below or set a Recovery PIN.',
+      });
+      return;
+    }
+
+    enrollAbortRef.current?.abort();
+    const controller = new AbortController();
+    enrollAbortRef.current = controller;
+
     setEnrollingType(type);
     setBiometricMessage(null);
     try {
       const credential = await enrollPlatformBiometric(
         type,
         undefined,
-        userEmail || 'ClipVault Owner'
+        userEmail || 'ClipVault Owner',
+        controller.signal
       );
+      if (controller.signal.aborted) return;
+
       const nextCredentials = [
         credential,
         ...config.credentials.filter((item) => item.id !== credential.id),
@@ -147,11 +170,23 @@ export function BiometricLockModal({
     } catch (error) {
       setBiometricMessage({
         kind: 'error',
-        text: error instanceof Error ? error.message : 'Unable to register device biometrics.',
+        text: extractErrorMessage(
+          error,
+          'Unable to register device biometrics in this browser. Try opening ClipVault in your main browser tab or set a Recovery PIN.'
+        ),
       });
     } finally {
+      if (enrollAbortRef.current === controller) {
+        enrollAbortRef.current = null;
+      }
       setEnrollingType(null);
     }
+  };
+
+  const handleCancelEnroll = () => {
+    enrollAbortRef.current?.abort(new DOMException('Enrollment canceled by user.', 'AbortError'));
+    enrollAbortRef.current = null;
+    setEnrollingType(null);
   };
 
   const handleRemoveCredential = (credentialId: string) => {
@@ -211,7 +246,7 @@ export function BiometricLockModal({
     } catch (error) {
       setPinMessage({
         kind: 'error',
-        text: error instanceof Error ? error.message : 'Could not save Recovery PIN.',
+        text: extractErrorMessage(error, 'Could not save Recovery PIN.'),
       });
     } finally {
       setPinBusy(false);
@@ -440,6 +475,19 @@ export function BiometricLockModal({
                 </span>
               </button>
             </div>
+
+            {enrollingType !== null && (
+              <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#0B0F17] border border-[#232D3F] text-xs text-[#CBD5E1]">
+                <span>Complete the Fingerprint or Face prompt on your device...</span>
+                <button
+                  type="button"
+                  onClick={handleCancelEnroll}
+                  className="px-2.5 py-1 rounded-md bg-[#161E2E] hover:bg-[#1E293D] border border-[#263147] text-white font-semibold shrink-0 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
 
             {biometricMessage && (
               <div

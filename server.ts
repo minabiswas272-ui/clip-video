@@ -53,6 +53,13 @@ import {
   validateTranslationRequestPayload,
 } from './src/lib/subtitleTranslation.ts';
 import {
+  computePreviewWindow,
+  getAudioPreviewFormatMeta,
+  isPreviewableAudioFormat,
+  MAX_AUDIO_PREVIEW_SECONDS,
+  type PreviewableAudioFormatKey,
+} from './src/lib/audioWaveform.ts';
+import {
   extractPlaylistFromHtml,
   MAX_BATCH_VIDEOS,
   parseYouTubePlaylistAtomXml,
@@ -316,11 +323,38 @@ async function createApp() {
     defaultTtlMs: 10 * 60_000,
   });
 
+  interface CachedAudioPreview {
+    buffer: Buffer;
+    mimeType: string;
+    startSec: number;
+    durationSec: number;
+    isClippedPreview: boolean;
+  }
+
+  interface CachedAudioSource {
+    buffer: Buffer;
+    totalDurationSec: number | null;
+  }
+
+  const audioSourceCache = new LruTtlCache<CachedAudioSource>({
+    name: 'audio-preview-sources',
+    maxEntries: 6,
+    defaultTtlMs: 5 * 60_000,
+  });
+
+  const audioPreviewCache = new LruTtlCache<CachedAudioPreview>({
+    name: 'audio-previews',
+    maxEntries: 12,
+    defaultTtlMs: 5 * 60_000,
+  });
+
   const allCaches = [
     videoInfoCache,
     subtitleCache,
     subtitleTranslationCache,
     playlistAnalyticsCache,
+    audioSourceCache,
+    audioPreviewCache,
     watchChaptersCache,
     playlistCache,
     universalInspectCache,
@@ -488,46 +522,77 @@ async function createApp() {
   }
 
   async function fetchYouTubePlayer(videoId: string): Promise<RawYouTubePlayerPayload | null> {
+    const clientProfiles = [
+      {
+        userAgent:
+          'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12; en_US)',
+        client: {
+          clientName: 'ANDROID_VR',
+          clientVersion: '1.60.19',
+          androidSdkVersion: 32,
+          osName: 'Android',
+          osVersion: '12',
+        },
+      },
+      {
+        userAgent:
+          'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)',
+        client: {
+          clientName: 'IOS',
+          clientVersion: '19.45.4',
+          deviceMake: 'Apple',
+          deviceModel: 'iPhone16,2',
+          osName: 'iPhone',
+          osVersion: '18.1.0.22B83',
+        },
+      },
+    ];
+
     return youtubePlayerBreaker.execute(() =>
       withRetry(
         async () => {
-          const response = await fetch(
-            'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-                'User-Agent':
-                  'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12; en_US)',
-              },
-              body: JSON.stringify({
-                videoId,
-                context: {
-                  client: {
-                    clientName: 'ANDROID_VR',
-                    clientVersion: '1.60.19',
-                    androidSdkVersion: 32,
-                    osName: 'Android',
-                    osVersion: '12',
-                  },
+          let lastNonStreamPayload: RawYouTubePlayerPayload | null = null;
+          for (const profile of clientProfiles) {
+            const response = await fetch(
+              'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                  'User-Agent': profile.userAgent,
                 },
-              }),
-              signal: AbortSignal.timeout(10_000),
-            }
-          );
+                body: JSON.stringify({
+                  videoId,
+                  context: {
+                    client: profile.client,
+                  },
+                }),
+                signal: AbortSignal.timeout(4_500),
+              }
+            );
 
-          if (response.status === 429 || response.status >= 500) {
-            const err = new Error(`YouTube player upstream HTTP ${response.status}`);
-            (err as { status?: number }).status = response.status;
-            throw err;
+            if (response.status === 429 || response.status >= 500) {
+              const err = new Error(`YouTube player upstream HTTP ${response.status}`);
+              (err as { status?: number }).status = response.status;
+              throw err;
+            }
+            const contentType = response.headers.get('content-type') || '';
+            if (!response.ok || !contentType.toLowerCase().includes('json')) {
+              continue;
+            }
+            const payload = (await response.json()) as RawYouTubePlayerPayload;
+            if (
+              (payload.streamingData?.adaptiveFormats?.length ?? 0) > 0 ||
+              (payload.streamingData?.formats?.length ?? 0) > 0
+            ) {
+              return payload;
+            }
+            lastNonStreamPayload = payload;
           }
-          if (!response.ok) {
-            return null;
-          }
-          return (await response.json()) as RawYouTubePlayerPayload;
+          return lastNonStreamPayload;
         },
-        { maxAttempts: 2, baseDelayMs: 300, maxDelayMs: 1_500 }
+        { maxAttempts: 1, baseDelayMs: 250, maxDelayMs: 1_000 }
       )
     );
   }
@@ -909,6 +974,266 @@ async function createApp() {
     } finally {
       if (tempOutputPath) {
         fs.promises.unlink(tempOutputPath).catch(() => {});
+      }
+    }
+  });
+
+  // Inline Range-capable extracted MP3/M4A preview endpoint for the interactive Audio Waveform Player
+  app.get('/api/audio-preview', rateLimitMedia, async (req, res) => {
+    const videoId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const formatRaw = typeof req.query.format === 'string' ? req.query.format.trim() : 'mp3-192';
+    const rawStart = typeof req.query.start === 'string' ? req.query.start.trim() : '';
+    const rawEnd = typeof req.query.end === 'string' ? req.query.end.trim() : '';
+
+    if (!YOUTUBE_VIDEO_ID_REGEX.test(videoId) || !isPreviewableAudioFormat(formatRaw)) {
+      res.status(400).json({ error: 'Invalid YouTube video ID or audio preview format.' });
+      return;
+    }
+
+    const formatKey: PreviewableAudioFormatKey = formatRaw;
+    const formatMeta = getAudioPreviewFormatMeta(formatKey);
+
+    let parsedStart: number | null = null;
+    let parsedEnd: number | null = null;
+    if (rawStart.length > 0) {
+      const n = Number(rawStart);
+      if (!Number.isFinite(n) || n < 0 || n > 43_200) {
+        res.status(400).json({ error: 'Invalid preview start timestamp.' });
+        return;
+      }
+      parsedStart = Math.floor(n);
+    }
+    if (rawEnd.length > 0) {
+      const n = Number(rawEnd);
+      if (!Number.isFinite(n) || n <= 0 || n > 43_200) {
+        res.status(400).json({ error: 'Invalid preview end timestamp.' });
+        return;
+      }
+      parsedEnd = Math.floor(n);
+    }
+
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
+
+    const cacheKey = `${videoId}:${formatKey}:${parsedStart ?? '0'}:${parsedEnd ?? 'auto'}`;
+    const MAX_PREVIEW_BUFFER_BYTES = 6 * 1024 * 1024;
+
+    try {
+      const { value: preview, status: cacheStatus } = await audioPreviewCache.getOrLoad(
+        cacheKey,
+        async () => {
+          const { value: source } = await audioSourceCache.getOrLoad(videoId, async () => {
+            const player = await fetchYouTubePlayer(videoId);
+            const selection =
+              selectStreamUrlsForDownload(player, 'mp3-192') ||
+              selectStreamUrlsForDownload(player, 'm4a-128');
+
+            if (!selection?.audioStreamUrl) {
+              const unavailableErr = new Error(
+                'Direct audio stream is unavailable for inline preview on this video.'
+              ) as Error & { status?: number };
+              unavailableErr.status = 404;
+              throw unavailableErr;
+            }
+
+            if (!isValidYouTubeMediaHost(selection.audioStreamUrl)) {
+              const hostErr = new Error('Upstream audio host validation failed.') as Error & {
+                status?: number;
+              };
+              hostErr.status = 502;
+              throw hostErr;
+            }
+
+            const fetchSignal = AbortSignal.timeout(15_000);
+            const upstream = await fetchWithAllowlistedRedirects(
+              selection.audioStreamUrl,
+              isValidYouTubeMediaHost,
+              {
+                headers: { 'User-Agent': 'Mozilla/5.0' },
+                signal: fetchSignal,
+              }
+            );
+            if (!upstream.ok || !upstream.body) {
+              const upstreamErr = new Error(
+                'Upstream audio stream rejected the preview request.'
+              ) as Error & { status?: number };
+              upstreamErr.status = 502;
+              throw upstreamErr;
+            }
+
+            const MAX_PREVIEW_INPUT_BYTES = 12 * 1024 * 1024;
+            const reader = upstream.body.getReader();
+            const chunks: Buffer[] = [];
+            let receivedBytes = 0;
+
+            const onTimeoutAbort = () => {
+              reader.cancel().catch(() => {});
+            };
+            fetchSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+
+            try {
+              while (!fetchSignal.aborted) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength > 0) {
+                  const remaining = MAX_PREVIEW_INPUT_BYTES - receivedBytes;
+                  if (remaining <= 0) {
+                    await reader.cancel().catch(() => {});
+                    break;
+                  }
+                  const slice =
+                    value.byteLength > remaining ? value.subarray(0, remaining) : value;
+                  chunks.push(Buffer.from(slice));
+                  receivedBytes += slice.byteLength;
+                  if (receivedBytes >= MAX_PREVIEW_INPUT_BYTES) {
+                    await reader.cancel().catch(() => {});
+                    break;
+                  }
+                }
+              }
+            } finally {
+              fetchSignal.removeEventListener('abort', onTimeoutAbort);
+            }
+
+            if (receivedBytes <= 0) {
+              throw new Error('Upstream audio stream timed out or returned empty data.');
+            }
+
+            const totalDurationSec = player?.videoDetails?.lengthSeconds
+              ? Number(player.videoDetails.lengthSeconds)
+              : null;
+
+            return {
+              buffer: Buffer.concat(chunks, receivedBytes),
+              totalDurationSec: Number.isFinite(totalDurationSec) ? totalDurationSec : null,
+            };
+          });
+
+          const previewWindow = computePreviewWindow(
+            source.totalDurationSec,
+            parsedStart,
+            parsedEnd,
+            MAX_AUDIO_PREVIEW_SECONDS
+          );
+
+          const tempInputPath = resolveConfinedTempFilePath(
+            os.tmpdir(),
+            `clipvault-preview-in-${randomUUID()}.media`
+          );
+          const tempOutputPath = resolveConfinedTempFilePath(
+            os.tmpdir(),
+            `clipvault-preview-out-${randomUUID()}.${formatMeta.container}`
+          );
+
+          try {
+            await fs.promises.writeFile(tempInputPath, source.buffer);
+
+            const targetBitrateKbps =
+              formatKey === 'mp3-320'
+                ? 320
+                : formatKey === 'mp3-128'
+                  ? 128
+                  : formatKey === 'm4a-128'
+                    ? 128
+                    : 192;
+
+            const codecArgs =
+              formatMeta.container === 'mp3'
+                ? ['-c:a', 'libmp3lame', '-b:a', `${targetBitrateKbps}k`]
+                : ['-c:a', 'aac', '-b:a', `${targetBitrateKbps}k`, '-movflags', '+faststart'];
+
+            const ffmpegArgs = [
+              '-y',
+              '-ss',
+              String(previewWindow.startSec),
+              '-protocol_whitelist',
+              'file',
+              '-i',
+              tempInputPath,
+              '-t',
+              String(previewWindow.durationSec),
+              '-vn',
+              ...codecArgs,
+              tempOutputPath,
+            ];
+
+            await runQueuedFfmpegToTempFile(
+              ffmpegArgs,
+              tempOutputPath,
+              AbortSignal.timeout(20_000)
+            );
+            const stat = await fs.promises.stat(tempOutputPath);
+            if (stat.size <= 0 || stat.size > MAX_PREVIEW_BUFFER_BYTES) {
+              throw new Error('Extracted audio preview exceeded safe buffer limits.');
+            }
+            const buffer = await fs.promises.readFile(tempOutputPath);
+            return {
+              buffer,
+              mimeType: formatMeta.mimeType,
+              startSec: previewWindow.startSec,
+              durationSec: previewWindow.durationSec,
+              isClippedPreview: previewWindow.isClippedPreview,
+            };
+          } finally {
+            fs.promises.unlink(tempInputPath).catch(() => {});
+            fs.promises.unlink(tempOutputPath).catch(() => {});
+          }
+        }
+      );
+
+      if (abortController.signal.aborted) return;
+
+      const totalSize = preview.buffer.length;
+      res.setHeader('Content-Type', preview.mimeType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, max-age=180');
+      res.setHeader('X-Cache', cacheStatus);
+      res.setHeader('X-Preview-Format', formatKey);
+      res.setHeader('X-Preview-Start', String(preview.startSec));
+      res.setHeader('X-Preview-Duration', String(preview.durationSec));
+
+      const rangeHeader = req.headers.range;
+      if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+        if (match) {
+          const start = match[1] ? Number(match[1]) : 0;
+          const end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+          if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && start < totalSize) {
+            const chunk = preview.buffer.subarray(start, end + 1);
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+            res.setHeader('Content-Length', String(chunk.length));
+            res.end(chunk);
+            return;
+          }
+        }
+        res.status(416);
+        res.setHeader('Content-Range', `bytes */${totalSize}`);
+        res.end();
+        return;
+      }
+
+      res.setHeader('Content-Length', String(totalSize));
+      res.status(200).end(preview.buffer);
+    } catch (error) {
+      safeLogError('Audio preview generation failed', error);
+      if (!res.headersSent && !abortController.signal.aborted) {
+        const status = resolveHttpErrorStatus(error, 502);
+        if (error instanceof QueueFullError) {
+          res.setHeader('Retry-After', String(error.retryAfterSec));
+        }
+        const safeClientError =
+          status === 404
+            ? 'Direct audio stream is unavailable for inline preview on this video.'
+            : status === 503
+              ? 'Audio preview encoder is busy right now. Please try again in a few seconds.'
+              : 'Could not extract an inline audio preview for this video right now.';
+        res.status(status).json({ error: safeClientError });
       }
     }
   });

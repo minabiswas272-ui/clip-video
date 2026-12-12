@@ -1,5 +1,5 @@
 import { AlertCircle, Delete, Fingerprint, Lock, ScanFace, Unlock } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
   authenticatePlatformBiometric,
   type BiometricCredentialType,
@@ -9,6 +9,7 @@ import {
   recordPinAttemptResult,
   verifyPinHash,
 } from '../lib/biometricLock';
+import { extractErrorMessage } from '../lib/errorUtils';
 
 interface AppLockScreenProps {
   isLocked: boolean;
@@ -30,12 +31,15 @@ export function AppLockScreen({
   const [biometricBusy, setBiometricBusy] = useState<BiometricCredentialType | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const authAbortRef = useRef<AbortController | null>(null);
 
   const lockoutRemainingMs = getLockoutRemainingMs(config, nowMs);
   const isLockedOut = lockoutRemainingMs > 0;
 
   useEffect(() => {
     if (!isLocked) {
+      authAbortRef.current?.abort();
+      authAbortRef.current = null;
       setPin('');
       setErrorMessage(null);
       setBiometricBusy(null);
@@ -52,6 +56,8 @@ export function AppLockScreen({
     document.body.style.overflow = 'hidden';
 
     return () => {
+      authAbortRef.current?.abort();
+      authAbortRef.current = null;
       window.clearInterval(interval);
       document.body.style.overflow = prevOverflow;
     };
@@ -65,10 +71,20 @@ export function AppLockScreen({
   const hasPin = Boolean(config.pinHash && config.pinSalt);
 
   const handleBiometricUnlock = async (type: BiometricCredentialType) => {
+    authAbortRef.current?.abort();
+    const controller = new AbortController();
+    authAbortRef.current = controller;
+
     setBiometricBusy(type);
     setErrorMessage(null);
     try {
-      const { credentialId } = await authenticatePlatformBiometric(config.credentials, type);
+      const { credentialId } = await authenticatePlatformBiometric(
+        config.credentials,
+        type,
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+
       const nowIso = new Date().toISOString();
       const nextConfig: BiometricLockConfig = {
         ...config,
@@ -82,11 +98,15 @@ export function AppLockScreen({
       onUnlockSuccess(nextConfig);
     } catch (error) {
       setErrorMessage(
-        error instanceof Error
-          ? error.message
-          : 'Biometric unlock failed. Try again or use your Recovery PIN.'
+        extractErrorMessage(
+          error,
+          'Biometric unlock failed. Try again or use your Recovery PIN.'
+        )
       );
     } finally {
+      if (authAbortRef.current === controller) {
+        authAbortRef.current = null;
+      }
       setBiometricBusy(null);
     }
   };

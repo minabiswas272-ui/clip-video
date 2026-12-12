@@ -110,3 +110,21 @@ test('buildStandaloneBiometricUrl appends openLock=1 cleanly and strips hashes',
     'http://localhost:3000/?openLock=1'
   );
 });
+
+test('mapWebAuthnError maps plain objects, DOMException names, and rejects [object Object]', async () => {
+  const { mapWebAuthnError } = await import('./biometricLock');
+
+  const notAllowedPlain = mapWebAuthnError({ name: 'NotAllowedError' }, 'enroll');
+  assert.ok(notAllowedPlain.includes('standalone tab'));
+
+  const unknownPlain = mapWebAuthnError({ name: 'UnknownError' }, 'unlock');
+  assert.ok(unknownPlain.includes('Recovery PIN'));
+
+  const objectLeak = mapWebAuthnError(new Error('[object Object]'), 'enroll');
+  assert.ok(!objectLeak.includes('object Object'));
+  assert.ok(objectLeak.includes('Unable to register device biometrics'));
+
+  const rawObject = mapWebAuthnError({ error: { message: 'object, object' } }, 'unlock');
+  assert.ok(!rawObject.includes('object'));
+  assert.ok(rawObject.includes('Recovery PIN'));
+});
