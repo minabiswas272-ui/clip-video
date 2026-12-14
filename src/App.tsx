@@ -111,6 +111,12 @@ import {
 } from './lib/universalLink';
 import { type VideoDecisionAnalysis } from './lib/videoDecisions';
 import { buildCanonicalYouTubeUrl, parseYouTubeUrl } from './lib/youtube';
+import {
+  formatRemainingExportsLabel,
+  getRemainingGuestExports,
+  recordGuestExport,
+} from './lib/guestQuota';
+import { GuestExportLimitModal } from './components/GuestExportLimitModal';
 
 type FetchStatus = 'idle' | 'loading' | 'success' | 'error';
 
@@ -186,7 +192,10 @@ export default function App() {
     loadBiometricLockConfig()
   );
   const [isLockModalOpen, setIsLockModalOpen] = useState(false);
+  const [isGuestLimitModalOpen, setIsGuestLimitModalOpen] = useState(false);
+  const [isSpeedMonitorOpen, setIsSpeedMonitorOpen] = useState(false);
   const [analyticsTrigger, setAnalyticsTrigger] = useState(0);
+  const [guestQuotaRefreshNonce, setGuestQuotaRefreshNonce] = useState(0);
   const [isAppLocked, setIsAppLocked] = useState<boolean>(() => {
     const initialLock = loadBiometricLockConfig();
     return initialLock.enabled && initialLock.autoLockMinutes !== -1;
@@ -1628,11 +1637,16 @@ export default function App() {
           user={user}
           scheduledCount={activeScheduledCount}
           isLockEnabled={lockConfig.enabled}
-          onSignIn={() => void handleSignIn()}
+          guestQuotaLabel={formatRemainingExportsLabel(Boolean(user))}
+          onSignIn={() => {
+            setIsGuestLimitModalOpen(false);
+            void handleSignIn();
+          }}
           onSignOut={() => void handleSignOut()}
           onOpenAR={() => setIsAROpen(true)}
           onOpenLockSettings={() => setIsLockModalOpen(true)}
           onLockNow={handleLockNow}
+          onOpenMonitor={() => setIsSpeedMonitorOpen(true)}
         />
 
         <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
@@ -1876,7 +1890,11 @@ export default function App() {
         <Toast message={toastMessage} onDismiss={() => setToastMessage(null)} />
         <DownloadSpeedMonitor
           activeTaskLabel={activeDownloadLabel}
-          onDismiss={() => setActiveDownloadLabel(null)}
+          isOpen={isSpeedMonitorOpen}
+          onDismiss={() => {
+            setIsSpeedMonitorOpen(false);
+            setActiveDownloadLabel(null);
+          }}
         />
         <ARGalleryModal
           isOpen={isAROpen}
@@ -1895,6 +1913,15 @@ export default function App() {
           editingJob={editingScheduleJob}
           offPeakConfig={offPeakConfig}
           onConfirm={handleConfirmSchedule}
+        />
+        <GuestExportLimitModal
+          isOpen={isGuestLimitModalOpen}
+          isLoggedIn={Boolean(user)}
+          onClose={() => setIsGuestLimitModalOpen(false)}
+          onSignIn={() => {
+            setIsGuestLimitModalOpen(false);
+            void handleSignIn();
+          }}
         />
         <BiometricLockModal
           isOpen={isLockModalOpen}

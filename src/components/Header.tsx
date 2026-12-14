@@ -9,11 +9,13 @@ interface HeaderProps {
   user: User | null;
   scheduledCount?: number;
   isLockEnabled?: boolean;
+  guestQuotaLabel?: string;
   onSignIn: () => void;
   onSignOut: () => void;
   onOpenAR: () => void;
   onOpenLockSettings: () => void;
   onLockNow: () => void;
+  onOpenMonitor?: () => void;
 }
 
 export function Header({
@@ -21,11 +23,13 @@ export function Header({
   user,
   scheduledCount = 0,
   isLockEnabled = false,
+  guestQuotaLabel,
   onSignIn,
   onSignOut,
   onOpenAR,
   onOpenLockSettings,
   onLockNow,
+  onOpenMonitor,
 }: HeaderProps) {
   const shortName =
     user?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'Account';
@@ -174,7 +178,7 @@ export function Header({
             <span className="hidden sm:inline">AR</span>
           </button>
 
-          <SpeedTestWidget />
+          <SpeedTestWidget onOpenMonitor={onOpenMonitor} />
           <span className="hidden sm:inline-flex">
             <PWAInstallButton />
           </span>
@@ -192,14 +196,21 @@ export function Header({
               <span className="sm:hidden">Out</span>
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={onSignIn}
-              className="inline-flex items-center gap-1.5 sm:gap-2 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-4 py-2 text-xs font-semibold text-[#E2E8F0] bg-[#161E2E] border border-[#263147] rounded-lg hover:bg-[#1E293D] hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
-            >
-              <LogIn className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
-              <span>Sign in</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {guestQuotaLabel && (
+                <span className="hidden lg:inline-flex text-[11px] font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 px-2 py-1 rounded-md">
+                  {guestQuotaLabel}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="inline-flex items-center gap-1.5 sm:gap-2 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-4 py-2 text-xs font-semibold text-[#E2E8F0] bg-[#161E2E] border border-[#263147] rounded-lg hover:bg-[#1E293D] hover:text-white transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444]"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />
+                <span>Sign in</span>
+              </button>
+            </div>
           )}
         </div>
       </div>

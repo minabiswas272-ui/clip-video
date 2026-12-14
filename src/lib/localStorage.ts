@@ -51,7 +51,9 @@ export type WorkbenchTabKey =
   | 'subtitles'
   | 'thumbnails'
   | 'mirrors'
-  | 'ai-summary';
+  | 'ai-summary'
+  | 'viral-shorts'
+  | 'compressor';
 
 export interface VideoWorkbenchPref {
   activeTab: WorkbenchTabKey;

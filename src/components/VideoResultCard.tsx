@@ -26,6 +26,9 @@ import {
   Zap,
   FileJson,
   FileText,
+  Flame,
+  Gauge,
+  Sliders,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
@@ -37,6 +40,9 @@ import {
 } from '../lib/localStorage';
 import { type ScheduleDraftItem } from '../lib/downloadScheduler';
 import { QRCodeModal } from './QRCodeModal';
+import { TurboDownloadModal } from './TurboDownloadModal';
+import { ViralHighlightsPanel } from './ViralHighlightsPanel';
+import { MediaCompressorPanel } from './MediaCompressorPanel';
 import { AudioWaveformCutter } from './AudioWaveformCutter';
 import { AudioWaveformPreviewPlayer } from './AudioWaveformPreviewPlayer';
 import { VideoChaptersPanel } from './VideoChaptersPanel';
@@ -137,6 +143,45 @@ export function VideoResultCard({
   } | null>(null);
   const [aiSummaryError, setAiSummaryError] = useState<string | null>(null);
   const [aiSummaryCopied, setAiSummaryCopied] = useState(false);
+  const [turboModal, setTurboModal] = useState<{
+    isOpen: boolean;
+    downloadUrl: string;
+    filename: string;
+    formatLabel: string;
+    estimatedSizeBytes?: number | null;
+    mimeType?: string;
+  }>({
+    isOpen: false,
+    downloadUrl: '',
+    filename: '',
+    formatLabel: '',
+  });
+
+  function handleOpenTurboDownload(
+    formatKey: string,
+    formatLabel: string,
+    estimatedSizeBytes?: number | null,
+    customStart?: number | null,
+    customEnd?: number | null
+  ) {
+    const startToUse = customStart !== undefined ? customStart : activeClipStart;
+    const endToUse = customEnd !== undefined ? customEnd : activeClipEnd;
+    const downloadUrl = buildApiDownloadUrl(video.videoId, formatKey as any, startToUse, endToUse);
+    const ext = formatKey.startsWith('mp3') ? 'mp3' : formatKey.startsWith('m4a') ? 'm4a' : 'mp4';
+    const cleanTitle = video.title.replace(/[^a-zA-Z0-9_\-\s]/g, '').trim() || video.videoId;
+    const clipSuffix = startToUse !== null && endToUse !== null ? `_clip_${startToUse}s-${endToUse}s` : '';
+    const filename = `${cleanTitle}${clipSuffix}.${ext}`;
+
+    onDownloadStart(`⚡ Turbo: ${formatLabel}`, video);
+    setTurboModal({
+      isOpen: true,
+      downloadUrl,
+      filename,
+      formatLabel,
+      estimatedSizeBytes,
+      mimeType: ext === 'mp4' ? 'video/mp4' : ext === 'mp3' ? 'audio/mpeg' : 'audio/mp4',
+    });
+  }
 
   useEffect(() => {
     const savedPref = loadVideoWorkbenchPref(video.videoId);
@@ -862,6 +907,36 @@ export function VideoResultCard({
               <Sparkles className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
               <span>AI Summary &amp; Chapters</span>
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'viral-shorts'}
+              onClick={() => setActiveTab('viral-shorts')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'viral-shorts'
+                  ? 'bg-[#1E293D] text-white shadow'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+              <span>AI Viral Shorts (TikTok/Reels)</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'compressor'}
+              onClick={() => setActiveTab('compressor')}
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF4444] ${
+                activeTab === 'compressor'
+                  ? 'bg-[#1E293D] text-white shadow'
+                  : 'text-[#94A3B8] hover:text-white'
+              }`}
+            >
+              <Gauge className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              <span>Fit-to-Size Compressor</span>
+            </button>
           </div>
 
           {video.streamNotice && (
@@ -1066,6 +1141,24 @@ export function VideoResultCard({
                           <QrCode className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
                           <span className="hidden md:inline">QR</span>
                         </button>
+                        {!isMirror && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenTurboDownload(
+                                option.formatKey,
+                                `${option.qualityLabel} MP4`,
+                                option.sizeBytes
+                              )
+                            }
+                            aria-label={`⚡ Turbo Accelerated Download ${option.qualityLabel} MP4`}
+                            title="⚡ Multi-Threaded Turbo Download (8x Concurrency)"
+                            className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[38px] px-3 py-1.5 bg-gradient-to-r from-amber-600 to-[#EF4444] hover:from-amber-500 hover:to-[#DC2626] text-xs font-bold text-white rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 shadow-md shadow-red-500/20 cursor-pointer"
+                          >
+                            <Zap className="w-3.5 h-3.5 text-amber-200" aria-hidden="true" />
+                            <span>Turbo</span>
+                          </button>
+                        )}
                         <a
                           href={href}
                           download={!isMirror}
@@ -1276,6 +1369,24 @@ export function VideoResultCard({
                             <QrCode className="w-3.5 h-3.5 text-[#EF4444]" aria-hidden="true" />
                             <span className="hidden md:inline">QR</span>
                           </button>
+                          {!isAudioMirror && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenTurboDownload(
+                                  formatKeyToUse,
+                                  `${option.label}`,
+                                  option.sizeBytes
+                                )
+                              }
+                              aria-label={`⚡ Turbo Accelerated Download ${option.label}`}
+                              title="⚡ Multi-Threaded Turbo Audio Download (8x Concurrency)"
+                              className="inline-flex items-center justify-center gap-1 min-h-[44px] sm:min-h-[38px] px-3 py-1.5 bg-gradient-to-r from-amber-600 to-[#EF4444] hover:from-amber-500 hover:to-[#DC2626] text-xs font-bold text-white rounded-lg transition-all duration-150 whitespace-nowrap shrink-0 shadow-md shadow-red-500/20 cursor-pointer"
+                            >
+                              <Zap className="w-3.5 h-3.5 text-amber-200" aria-hidden="true" />
+                              <span>Turbo</span>
+                            </button>
+                          )}
                           <a
                             href={href}
                             download={!isAudioMirror}
@@ -1858,6 +1969,44 @@ export function VideoResultCard({
             )}
           </div>
         )}
+
+        {/* Tab Panel: AI Viral Shorts (TikTok/Reels) */}
+        {activeTab === 'viral-shorts' && (
+          <ViralHighlightsPanel
+            video={{
+              videoId: video.videoId,
+              title: video.title,
+              durationSeconds: video.durationSeconds,
+              chapters: video.chapters?.map((c) => ({ title: c.title, seconds: c.startSec })),
+            }}
+            cues={subtitleCues}
+            onJumpToTime={(sec, label) => {
+              setPlayerStartSec(sec);
+              setShowPlayer(true);
+              setPlayerJumpNonce((n) => n + 1);
+              setActiveJumpLabel(label);
+            }}
+            onSetClipRange={(startSec, endSec) => {
+              setClipStartInput(formatDuration(startSec));
+              setClipEndInput(formatDuration(endSec));
+              setActiveTab('video');
+            }}
+            onTurboClipDownload={(startSec, endSec, label) => {
+              handleOpenTurboDownload('mp4-1080', label, null, startSec, endSec);
+            }}
+          />
+        )}
+
+        {/* Tab Panel: Target Size Media Compressor */}
+        {activeTab === 'compressor' && (
+          <MediaCompressorPanel
+            durationSeconds={video.durationSeconds}
+            videoTitle={video.title}
+            onDownloadOptimized={(fmtKey, label) => {
+              handleOpenTurboDownload(fmtKey, label);
+            }}
+          />
+        )}
       </div>
 
       {/* Calibrated Video Classification & Scoring (Decisions API) */}
@@ -1968,6 +2117,16 @@ export function VideoResultCard({
         options={qrOptions}
         initialOptionId={qrInitialOptionId}
         clipBadgeLabel={activeClipBadgeLabel}
+      />
+
+      <TurboDownloadModal
+        isOpen={turboModal.isOpen}
+        onClose={() => setTurboModal((prev) => ({ ...prev, isOpen: false }))}
+        downloadUrl={turboModal.downloadUrl}
+        filename={turboModal.filename}
+        formatLabel={turboModal.formatLabel}
+        estimatedSizeBytes={turboModal.estimatedSizeBytes}
+        mimeType={turboModal.mimeType}
       />
     </motion.section>
   );

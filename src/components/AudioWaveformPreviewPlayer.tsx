@@ -8,10 +8,19 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Sliders,
+  Sparkles,
   Volume2,
   VolumeX,
+  Wand2,
 } from 'lucide-react';
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AUDIO_DSP_PRESETS,
+  EQ_FREQUENCIES,
+  type AudioDspPresetKey,
+  getAudioDspPreset,
+} from '../lib/audioDsp';
 import {
   buildApiAudioPreviewUrl,
   clampSeekTime,
@@ -73,6 +82,9 @@ export function AudioWaveformPreviewPlayer({
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<(typeof SPEED_OPTIONS)[number]>(1);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
+  const [showEqPanel, setShowEqPanel] = useState(false);
+  const [activeDspPreset, setActiveDspPreset] = useState<AudioDspPresetKey>('balanced');
+  const [eqGains, setEqGains] = useState<[number, number, number, number, number]>([0, 0, 0, 0, 0]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -82,6 +94,70 @@ export function AudioWaveformPreviewPlayer({
   const rafRef = useRef<number | null>(null);
   const loadedKeyRef = useRef<string | null>(null);
   const lastAutoNonceRef = useRef<number>(0);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const filtersRef = useRef<BiquadFilterNode[]>([]);
+
+  const applyDspPreset = useCallback((presetKey: AudioDspPresetKey) => {
+    const meta = getAudioDspPreset(presetKey);
+    setActiveDspPreset(presetKey);
+    setEqGains([...meta.gainsDb]);
+    if (meta.recommendedPlaybackRate) {
+      setPlaybackRate(meta.recommendedPlaybackRate as any);
+      if (audioRef.current) {
+        audioRef.current.playbackRate = meta.recommendedPlaybackRate;
+      }
+    }
+    filtersRef.current.forEach((filter, idx) => {
+      filter.gain.value = meta.gainsDb[idx];
+    });
+  }, []);
+
+  const handleBandGainChange = useCallback((index: number, newGainDb: number) => {
+    setActiveDspPreset('balanced');
+    setEqGains((prev) => {
+      const next = [...prev] as [number, number, number, number, number];
+      next[index] = newGainDb;
+      if (filtersRef.current[index]) {
+        filtersRef.current[index].gain.value = newGainDb;
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || sourceNodeRef.current) return;
+
+    try {
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioContextClass) return;
+
+      const ctx = new AudioContextClass();
+      audioCtxRef.current = ctx;
+
+      const source = ctx.createMediaElementSource(audio);
+      sourceNodeRef.current = source;
+
+      const createdFilters: BiquadFilterNode[] = EQ_FREQUENCIES.map((spec, i) => {
+        const filter = ctx.createBiquadFilter();
+        filter.type = spec.type;
+        filter.frequency.value = spec.freq;
+        filter.gain.value = eqGains[i];
+        return filter;
+      });
+      filtersRef.current = createdFilters;
+
+      let lastNode: AudioNode = source;
+      for (const filter of createdFilters) {
+        lastNode.connect(filter);
+        lastNode = filter;
+      }
+      lastNode.connect(ctx.destination);
+    } catch {
+      // AudioContext already connected or blocked
+    }
+  }, [audioObjectUrl]);
 
   const formatMeta = useMemo(
     () => getAudioPreviewFormatMeta(selectedFormatKey),
@@ -725,6 +801,24 @@ export function AudioWaveformPreviewPlayer({
             />
           </div>
 
+          <button
+            type="button"
+            onClick={() => setShowEqPanel((p) => !p)}
+            aria-expanded={showEqPanel}
+            aria-label="Toggle 5-Band Equalizer & Bass Boost DSP"
+            title="Studio Equalizer & DSP Presets"
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+              showEqPanel
+                ? 'bg-[#EF4444] border-[#EF4444] text-white shadow-md shadow-red-500/25'
+                : activeDspPreset !== 'balanced'
+                ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                : 'bg-[#161E2E] hover:bg-[#1E293D] border-[#263147] text-[#CBD5E1] hover:text-white'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Equalizer &amp; FX</span>
+          </button>
+
           {(directStreamsAvailable || (status === 'ready' && audioObjectUrl)) && (
             <a
               href={directStreamsAvailable ? fullDownloadHref : audioObjectUrl ?? fullDownloadHref}
@@ -742,6 +836,90 @@ export function AudioWaveformPreviewPlayer({
           )}
         </div>
       </div>
+
+      {/* Studio DSP Mastering Presets & 5-Band Equalizer Rack */}
+      {showEqPanel && (
+        <div className="p-4 bg-[#0E1420] border border-[#232D3F] rounded-xl space-y-3.5 animate-in fade-in slide-in-from-top-2 duration-150">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#1E2636] pb-2.5">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-400" aria-hidden="true" />
+              <span className="font-display text-xs font-bold text-white uppercase tracking-wider">
+                Studio DSP Equalizer &amp; Mastering Rack
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => applyDspPreset('balanced')}
+              className="text-[11px] text-[#94A3B8] hover:text-white underline cursor-pointer self-start sm:self-auto"
+            >
+              Reset Flat (0 dB)
+            </button>
+          </div>
+
+          {/* Presets Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            {AUDIO_DSP_PRESETS.map((preset) => {
+              const isActive = activeDspPreset === preset.key;
+              return (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={() => applyDspPreset(preset.key)}
+                  className={`p-2 rounded-lg border text-left transition-all cursor-pointer space-y-0.5 ${
+                    isActive
+                      ? 'bg-[#1E293D] border-amber-500 text-white shadow'
+                      : 'bg-[#111827] border-[#1E2636] text-[#94A3B8] hover:text-white hover:border-[#2D3A4F]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <span>{preset.icon}</span>
+                    <span className="truncate">{preset.name}</span>
+                  </div>
+                  <p className="text-[10px] text-[#64748B] line-clamp-1">{preset.description}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 5-Band Sliders */}
+          <div className="grid grid-cols-5 gap-2 sm:gap-3 pt-1">
+            {EQ_FREQUENCIES.map((freq, idx) => {
+              const currentGain = eqGains[idx];
+              return (
+                <div
+                  key={freq.freq}
+                  className="flex flex-col items-center p-2 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-1.5 text-center"
+                >
+                  <span className="text-[10px] font-mono text-[#94A3B8] truncate w-full">
+                    {freq.label}
+                  </span>
+                  <input
+                    type="range"
+                    min={-12}
+                    max={12}
+                    step={1}
+                    value={currentGain}
+                    onChange={(e) => handleBandGainChange(idx, Number(e.target.value))}
+                    aria-label={`${freq.label} gain`}
+                    className="w-full accent-[#EF4444] cursor-pointer"
+                  />
+                  <span
+                    className={`font-mono text-xs font-bold tabular-nums ${
+                      currentGain > 0
+                        ? 'text-emerald-400'
+                        : currentGain < 0
+                        ? 'text-[#38BDF8]'
+                        : 'text-[#64748B]'
+                    }`}
+                  >
+                    {currentGain > 0 ? `+${currentGain}` : currentGain} dB
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
