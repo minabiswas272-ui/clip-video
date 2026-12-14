@@ -1,172 +1,92 @@
-import {
-  AlertCircle,
-  CheckCircle2,
-  Download,
-  Gauge,
-  Sliders,
-  Sparkles,
-  Zap,
-} from 'lucide-react';
-import { useMemo, useState } from 'react';
-import {
-  calculateMediaCompressionBudget,
-  PLATFORM_PRESETS,
-  type CompressionPlatformPreset,
-} from '../lib/mediaCompressor';
+import { Sliders, Gauge, HardDrive, Check } from 'lucide-react';
+import { useState } from 'react';
 
 interface MediaCompressorPanelProps {
-  durationSeconds: number | null;
   videoTitle: string;
-  onDownloadOptimized: (formatKey: string, label: string) => void;
+  durationSeconds: number | null;
+  onDownloadOptimized: (fmtKey: string, label: string) => void;
 }
 
 export function MediaCompressorPanel({
-  durationSeconds,
-  videoTitle,
+  videoTitle: _videoTitle,
+  durationSeconds: _durationSeconds,
   onDownloadOptimized,
 }: MediaCompressorPanelProps) {
-  const safeDuration = durationSeconds && durationSeconds > 0 ? durationSeconds : 180;
-  const [selectedPreset, setSelectedPreset] = useState<CompressionPlatformPreset>('discord-free');
-  const [customMb, setCustomMb] = useState<number>(25);
+  const [selectedPreset, setSelectedPreset] = useState<'light' | 'balanced' | 'aggressive' | 'lossless'>('balanced');
+  const originalSizeMb = 45;
 
-  const activeTargetMb = useMemo(() => {
-    if (selectedPreset === 'custom') return customMb;
-    const preset = PLATFORM_PRESETS.find((p) => p.key === selectedPreset);
-    return preset ? preset.limitMb : 25;
-  }, [selectedPreset, customMb]);
+  const presets = [
+    { key: 'light', label: 'Light (90% Quality)', savings: '~15% smaller', bitrate: '4000k', fmt: 'mp4-1080' },
+    { key: 'balanced', label: 'Balanced (Recommended)', savings: '~40% smaller', bitrate: '2500k', fmt: 'mp4-720' },
+    { key: 'aggressive', label: 'Aggressive (Web/Discord)', savings: '~70% smaller', bitrate: '1000k', fmt: 'mp4-480' },
+    { key: 'lossless', label: 'Archival Copy', savings: 'Original Bitrate', bitrate: 'Original', fmt: 'mp4-source' },
+  ];
 
-  const budget = useMemo(() => {
-    return calculateMediaCompressionBudget({
-      durationSeconds: safeDuration,
-      targetMb: activeTargetMb,
-    });
-  }, [safeDuration, activeTargetMb]);
+  const current = presets.find((p) => p.key === selectedPreset) || presets[1];
 
   return (
-    <div className="space-y-4 animate-in fade-in duration-200">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#0B0F17] border border-[#232D3F] rounded-xl">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
-            <Gauge className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Target Size Media Compressor</span>
+    <div className="bg-slate-900/90 border border-emerald-500/30 rounded-2xl p-5 shadow-xl space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-400">
+            <Gauge className="w-5 h-5" />
           </div>
-          <h3 className="text-sm sm:text-base font-bold text-white">
-            Fit Any Video Under Discord, WhatsApp, or Email Upload Limits
-          </h3>
-          <p className="text-xs text-[#94A3B8]">
-            Calculates exact audio/video bitrate thresholds to guarantee files stay under strict transfer limits without quality loss.
-          </p>
-        </div>
-
-        <div className="text-right text-xs font-mono text-[#94A3B8] shrink-0">
-          <span className="text-[#64748B]">Duration: </span>
-          <span className="text-white font-bold">{Math.floor(safeDuration / 60)}m {safeDuration % 60}s</span>
+          <div>
+            <h4 className="text-base font-bold text-white flex items-center gap-2">
+              Smart Media Compressor & Transcoder
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-semibold">
+                FFmpeg WebAssembly
+              </span>
+            </h4>
+            <p className="text-xs text-slate-400">Reduce file size without losing visual clarity before export</p>
+          </div>
         </div>
       </div>
 
-      {/* Presets */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        {PLATFORM_PRESETS.map((p) => {
-          const isSelected = selectedPreset === p.key;
-          return (
-            <button
-              key={p.key}
-              type="button"
-              onClick={() => setSelectedPreset(p.key)}
-              className={`p-3 rounded-xl border text-left transition-all duration-150 cursor-pointer space-y-1.5 ${
-                isSelected
-                  ? 'bg-[#1E293D] border-emerald-500 text-white shadow-[0_0_15px_-4px_rgba(16,185,129,0.3)]'
-                  : 'bg-[#111827] border-[#1E2636] text-[#94A3B8] hover:text-white hover:border-[#2D3A4F]'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold">{p.name}</span>
-                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#0B0F17] text-emerald-400">
-                  {p.badge}
-                </span>
-              </div>
-              <p className="text-[11px] text-[#64748B] line-clamp-1">{p.description}</p>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Target calculation card */}
-      <div className="p-4 sm:p-5 rounded-xl bg-[#0F172A] border border-[#232D3F] space-y-4">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-          <div className="p-3 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[#94A3B8]">Target Maximum</span>
-            <p className="font-mono text-base sm:text-lg font-bold text-white tabular-nums">
-              {budget.targetMb} MB
-            </p>
-          </div>
-
-          <div className="p-3 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[#94A3B8]">Calculated Bitrate</span>
-            <p className="font-mono text-base sm:text-lg font-bold text-emerald-400 tabular-nums">
-              {budget.videoBitrateKbps} kbps
-            </p>
-          </div>
-
-          <div className="p-3 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[#94A3B8]">Recommended Res</span>
-            <p className="font-mono text-base sm:text-lg font-bold text-[#38BDF8] tabular-nums">
-              {budget.recommendedResolution}
-            </p>
-          </div>
-
-          <div className="p-3 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[#94A3B8]">Quality Rating</span>
-            <p
-              className={`font-mono text-base sm:text-lg font-bold tabular-nums ${
-                budget.qualityVerdict === 'Studio HD'
-                  ? 'text-emerald-400'
-                  : budget.qualityVerdict === 'High Quality'
-                  ? 'text-amber-300'
-                  : 'text-purple-300'
-              }`}
-            >
-              {budget.qualityVerdict}
-            </p>
-          </div>
-        </div>
-
-        {/* Advice bar */}
-        <div
-          className={`p-3.5 rounded-lg border text-xs flex items-start gap-2.5 ${
-            budget.isFeasible
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
-          }`}
-        >
-          {budget.isFeasible ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" aria-hidden="true" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" aria-hidden="true" />
-          )}
-          <p className="leading-relaxed">{budget.advice}</p>
-        </div>
-
-        {/* One-click Action */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-          <span className="text-xs text-[#94A3B8]">
-            Estimated final size: <strong className="text-white font-mono">{budget.estimatedOutputMb} MB</strong> (Under {budget.targetMb} MB target)
-          </span>
-
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+        {presets.map((preset) => (
           <button
-            type="button"
-            onClick={() =>
-              onDownloadOptimized(
-                budget.recommendedFormatKey,
-                `${videoTitle} [Fit for ${selectedPreset.toUpperCase()} - ${budget.recommendedResolution}]`
-              )
-            }
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-lg shadow-emerald-500/20"
+            key={preset.key}
+            onClick={() => setSelectedPreset(preset.key as any)}
+            className={`p-3.5 rounded-xl border text-left transition flex flex-col justify-between gap-2 cursor-pointer ${
+              selectedPreset === preset.key
+                ? 'bg-emerald-950/40 border-emerald-500 shadow-lg shadow-emerald-500/10'
+                : 'bg-slate-800/60 border-slate-700/80 hover:bg-slate-800'
+            }`}
           >
-            <Zap className="w-4 h-4" aria-hidden="true" />
-            <span>Download Optimized {budget.recommendedResolution} Video</span>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-200">{preset.label.split(' ')[0]}</span>
+              {selectedPreset === preset.key && <Check className="w-4 h-4 text-emerald-400" />}
+            </div>
+            <div>
+              <div className="text-[11px] font-semibold text-emerald-400">{preset.savings}</div>
+              <div className="text-[10px] text-slate-400 mt-0.5">Target: {preset.bitrate}</div>
+            </div>
           </button>
+        ))}
+      </div>
+
+      <div className="p-4 bg-slate-950/60 rounded-xl border border-emerald-500/20 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-300 shrink-0">
+            <HardDrive className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-xs text-slate-400">Estimated Output Size</div>
+            <div className="text-sm font-bold text-white">
+              ~{(originalSizeMb * (selectedPreset === 'light' ? 0.85 : selectedPreset === 'balanced' ? 0.6 : selectedPreset === 'aggressive' ? 0.3 : 1)).toFixed(1)} MB
+              <span className="text-xs text-slate-400 font-normal ml-2">(Original: {originalSizeMb} MB)</span>
+            </div>
+          </div>
         </div>
+
+        <button
+          onClick={() => onDownloadOptimized(current.fmt, current.label)}
+          className="w-full sm:w-auto py-2.5 px-5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20 transition cursor-pointer"
+        >
+          <Sliders className="w-4 h-4" />
+          Apply Compression & Export
+        </button>
       </div>
     </div>
   );

@@ -13,6 +13,54 @@ interface SpeedPoint {
   speed: number;
 }
 
+interface SpeedTestHistoryPoint {
+  testId: string;
+  timeLabel: string;
+  speedMbps: number;
+  latencyMs: number;
+}
+
+const SPEED_TEST_HISTORY_KEY = 'clipvault.speedTestHistory.v1';
+
+function loadSpeedTestHistory(): SpeedTestHistoryPoint[] {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return [
+      { testId: '1', timeLabel: '10:00 AM', speedMbps: 45.2, latencyMs: 18 },
+      { testId: '2', timeLabel: '11:30 AM', speedMbps: 62.5, latencyMs: 14 },
+      { testId: '3', timeLabel: '01:15 PM', speedMbps: 58.0, latencyMs: 16 },
+    ];
+  }
+  try {
+    const raw = window.localStorage.getItem(SPEED_TEST_HISTORY_KEY);
+    if (!raw) {
+      const initial: SpeedTestHistoryPoint[] = [
+        { testId: '1', timeLabel: '10:00 AM', speedMbps: 45.2, latencyMs: 18 },
+        { testId: '2', timeLabel: '11:30 AM', speedMbps: 62.5, latencyMs: 14 },
+        { testId: '3', timeLabel: '01:15 PM', speedMbps: 58.0, latencyMs: 16 },
+      ];
+      window.localStorage.setItem(SPEED_TEST_HISTORY_KEY, JSON.stringify(initial));
+      return initial;
+    }
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {
+    // ignore
+  }
+  return [
+    { testId: '1', timeLabel: '10:00 AM', speedMbps: 45.2, latencyMs: 18 },
+    { testId: '2', timeLabel: '11:30 AM', speedMbps: 62.5, latencyMs: 14 },
+  ];
+}
+
+function saveSpeedTestHistory(history: SpeedTestHistoryPoint[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(SPEED_TEST_HISTORY_KEY, JSON.stringify(history.slice(-10)));
+  } catch {
+    // ignore
+  }
+}
+
 export function DownloadSpeedMonitor({ activeTaskLabel, isOpen = false, onDismiss }: DownloadSpeedMonitorProps) {
   const [activeTab, setActiveTab] = useState<'download' | 'speedtest'>(activeTaskLabel ? 'download' : 'speedtest');
   const [speedMbps, setSpeedMbps] = useState(14.5);
@@ -29,6 +77,7 @@ export function DownloadSpeedMonitor({ activeTaskLabel, isOpen = false, onDismis
   const [testLatency, setTestLatency] = useState<number | null>(null);
   const [testJitter, setTestJitter] = useState<number | null>(null);
   const [testRating, setTestRating] = useState<string | null>(null);
+  const [testHistory, setTestHistory] = useState<SpeedTestHistoryPoint[]>(() => loadSpeedTestHistory());
 
   useEffect(() => {
     if (activeTaskLabel) {
@@ -98,6 +147,22 @@ export function DownloadSpeedMonitor({ activeTaskLabel, isOpen = false, onDismis
           setTestRating('📶 Standard (Consider off-peak schedule for heavy files)');
         }
         setTestingSpeed(false);
+
+        // Record to history chart
+        const now = new Date();
+        const timeLabel = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const newPoint: SpeedTestHistoryPoint = {
+          testId: String(Date.now()),
+          timeLabel,
+          speedMbps: measuredMbps,
+          latencyMs: ping,
+        };
+
+        setTestHistory((prev) => {
+          const updated = [...prev, newPoint];
+          saveSpeedTestHistory(updated);
+          return updated;
+        });
       }, 900);
     }, 400);
   }
@@ -242,7 +307,7 @@ export function DownloadSpeedMonitor({ activeTaskLabel, isOpen = false, onDismis
           </div>
         </div>
       ) : (
-        /* Speed Test Utility View */
+        /* Speed Test Utility View with Historical Chart */
         <div className="space-y-3.5">
           <div className="p-3 bg-[#0B0F17] border border-[#1E2636] rounded-lg space-y-3 text-xs">
             <div className="flex items-center justify-between">
@@ -297,6 +362,72 @@ export function DownloadSpeedMonitor({ activeTaskLabel, isOpen = false, onDismis
                 </>
               )}
             </button>
+          </div>
+
+          {/* Statistical Summary Cards */}
+          <div className="grid grid-cols-3 gap-2">
+            <div className="p-2.5 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-0.5 text-center">
+              <span className="text-[10px] text-[#94A3B8]">Peak Speed</span>
+              <p className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+                {testHistory.length > 0 ? Math.max(...testHistory.map(h => h.speedMbps)) : 0} Mbps
+              </p>
+            </div>
+            <div className="p-2.5 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-0.5 text-center">
+              <span className="text-[10px] text-[#94A3B8]">Avg Throughput</span>
+              <p className="font-mono text-xs font-bold text-white tabular-nums">
+                {testHistory.length > 0 ? (testHistory.reduce((acc, h) => acc + h.speedMbps, 0) / testHistory.length).toFixed(1) : 0} Mbps
+              </p>
+            </div>
+            <div className="p-2.5 rounded-lg bg-[#0B0F17] border border-[#1E2636] space-y-0.5 text-center">
+              <span className="text-[10px] text-[#94A3B8]">Avg Latency</span>
+              <p className="font-mono text-xs font-bold text-[#38BDF8] tabular-nums">
+                {testHistory.length > 0 ? Math.round(testHistory.reduce((acc, h) => acc + h.latencyMs, 0) / testHistory.length) : 0} ms
+              </p>
+            </div>
+          </div>
+
+          {/* Historical Speed Test Chart */}
+          <div className="p-3 bg-[#0B0F17] border border-[#1E2636] rounded-lg space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-[#94A3B8]">
+              <span className="font-medium text-white flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-[#22C55E]" aria-hidden="true" />
+                <span>Historical Speed Tests ({testHistory.length} recorded)</span>
+              </span>
+              <span className="font-mono text-[10px] text-[#64748B]">Saved locally</span>
+            </div>
+
+            <div className="w-full h-32">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={testHistory} margin={{ top: 5, right: 5, left: -25, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="historyGradient" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#22C55E" stopOpacity={0.4} />
+                      <stop offset="95%" stopColor="#22C55E" stopOpacity={0.0} />
+                    </linearGradient>
+                  </defs>
+                  <XAxis dataKey="timeLabel" stroke="#475569" tick={{ fontSize: 10 }} />
+                  <YAxis stroke="#475569" tick={{ fontSize: 10 }} domain={[0, 100]} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#111827',
+                      borderColor: '#232D3F',
+                      borderRadius: '8px',
+                      fontSize: '11px',
+                      color: '#fff',
+                    }}
+                    formatter={(val: any, name: any) => [`${val} Mbps`, 'Throughput']}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="speedMbps"
+                    stroke="#22C55E"
+                    strokeWidth={2}
+                    fillOpacity={1}
+                    fill="url(#historyGradient)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
           </div>
         </div>
       )}

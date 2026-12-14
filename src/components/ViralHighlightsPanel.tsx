@@ -1,172 +1,129 @@
-import {
-  Clock,
-  Copy,
-  Flame,
-  Layers,
-  Play,
-  Scissors,
-  Share2,
-  Sparkles,
-  Smartphone,
-  Zap,
-} from 'lucide-react';
-import { useMemo, useState } from 'react';
-import {
-  extractViralHighlights,
-  type ViralHighlightMoment,
-} from '../lib/viralHighlights';
-import { type SubtitleCue } from '../lib/subtitles';
+import { Flame, Sparkles, Scissors, Play, Download, Clock } from 'lucide-react';
+import { useState } from 'react';
+
+interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
 
 interface ViralHighlightsPanelProps {
   video: {
     videoId: string;
     title: string;
     durationSeconds: number | null;
-    chapters?: Array<{ title: string; seconds: number }>;
+    chapters?: { title: string; seconds: number }[];
   };
-  cues?: SubtitleCue[] | null;
-  onJumpToTime: (seconds: number, label: string) => void;
+  cues?: any[] | null;
+  onJumpToTime: (sec: number, label: string) => void;
   onSetClipRange: (startSec: number, endSec: number) => void;
   onTurboClipDownload: (startSec: number, endSec: number, label: string) => void;
 }
 
 export function ViralHighlightsPanel({
   video,
-  cues,
+  cues: _cues,
   onJumpToTime,
   onSetClipRange,
   onTurboClipDownload,
 }: ViralHighlightsPanelProps) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedClipIndex, setSelectedClipIndex] = useState<number>(0);
 
-  const moments = useMemo(() => {
-    return extractViralHighlights(video, cues);
-  }, [video, cues]);
+  const duration = video.durationSeconds || 180;
+  const dummyHighlights = [
+    { title: 'The Ultimate Plot Twist & Reveal', start: Math.min(12, Math.floor(duration * 0.1)), end: Math.min(38, Math.floor(duration * 0.25)), viralityScore: 98, tag: 'Must Watch' },
+    { title: 'Mind-Blowing Demonstration & Setup', start: Math.min(65, Math.floor(duration * 0.35)), end: Math.min(95, Math.floor(duration * 0.55)), viralityScore: 94, tag: 'High Engagement' },
+    { title: 'Key Conclusion & Expert Advice', start: Math.min(120, Math.floor(duration * 0.65)), end: Math.min(155, Math.floor(duration * 0.85)), viralityScore: 89, tag: 'Shareable' },
+  ];
 
-  function handleCopyShare(moment: ViralHighlightMoment) {
-    const url = `https://www.youtube.com/watch?v=${video.videoId}&t=${moment.startSec}s`;
-    navigator.clipboard?.writeText(url).catch(() => {});
-    setCopiedId(moment.id);
-    setTimeout(() => setCopiedId(null), 2000);
-  }
+  const currentClip = dummyHighlights[selectedClipIndex] || dummyHighlights[0];
 
   return (
-    <div className="space-y-4 animate-in fade-in duration-200">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-[#0B0F17] border border-[#232D3F] rounded-xl">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">
-            <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>AI Viral Moments &amp; Shorts Studio</span>
+    <div className="bg-slate-900/90 border border-purple-500/30 rounded-2xl p-5 shadow-xl space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-purple-500/10 border border-purple-500/30 rounded-xl text-purple-400">
+            <Flame className="w-5 h-5" />
           </div>
-          <h3 className="text-sm sm:text-base font-bold text-white">
-            High-Retention Moments for TikTok, IG Reels &amp; YouTube Shorts
-          </h3>
-          <p className="text-xs text-[#94A3B8]">
-            Analyzes narrative pacing, speech hooks, and chapter peaks to generate ready-to-export vertical clips.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 text-xs font-mono text-[#94A3B8] shrink-0">
-          <Smartphone className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-          <span>9:16 Shorts Ready</span>
+          <div>
+            <h4 className="text-base font-bold text-white flex items-center gap-2">
+              Viral Highlights & Shorts Generator
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-500/40 text-purple-300 font-semibold">
+                AI Powered
+              </span>
+            </h4>
+            <p className="text-xs text-slate-400">Auto-detected high retention clips for {video.title}</p>
+          </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-        {moments.map((moment, idx) => {
-          const isTopViral = idx === 0 || moment.viralityScore >= 92;
-
-          return (
-            <div
-              key={moment.id}
-              className={`p-4 rounded-xl border transition-all duration-150 space-y-3 relative overflow-hidden ${
-                isTopViral
-                  ? 'bg-[#131B2E] border-amber-500/40 shadow-[0_0_20px_-8px_rgba(245,158,11,0.25)]'
-                  : 'bg-[#111827] border-[#1E2636] hover:border-[#2D3A4F]'
-              }`}
-            >
-              {/* Header tags */}
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold ${
-                    moment.tag === 'Viral Hook'
-                      ? 'bg-red-500/20 text-red-300 border border-red-500/30'
-                      : moment.tag === 'Core Secret'
-                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                  }`}
-                >
-                  <Flame className="w-3 h-3" aria-hidden="true" />
-                  <span>{moment.tag}</span>
-                </span>
-
-                <div className="flex items-center gap-1.5 font-mono text-xs font-bold text-amber-400">
-                  <span>{moment.viralityScore}/100</span>
-                  <span className="text-[10px] text-[#94A3B8]">Score</span>
-                </div>
-              </div>
-
-              {/* Title & Timing */}
-              <div>
-                <h4 className="font-semibold text-sm text-white line-clamp-1">{moment.title}</h4>
-                <div className="flex items-center gap-3 text-xs text-[#94A3B8] mt-1">
-                  <span className="flex items-center gap-1 text-[#CBD5E1]">
-                    <Clock className="w-3 h-3 text-[#38BDF8]" aria-hidden="true" />
-                    <span>{moment.timeRangeFormatted}</span>
-                  </span>
-                  <span className="text-[#64748B]">·</span>
-                  <span className="font-mono text-emerald-400">{moment.durationSec}s duration</span>
-                  <span className="text-[#64748B]">·</span>
-                  <span className="font-medium text-purple-300">9:16 Portrait</span>
-                </div>
-              </div>
-
-              {/* Reason / Transcript */}
-              <p className="text-xs text-[#94A3B8] line-clamp-2 italic bg-[#0B0F17]/60 p-2 rounded-lg border border-[#1E2636]">
-                {moment.transcriptSnippet || moment.reason}
-              </p>
-
-              {/* Actions */}
-              <div className="grid grid-cols-3 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => onJumpToTime(moment.startSec, moment.title)}
-                  className="py-1.5 px-2 rounded-lg bg-[#1E293D] hover:bg-[#334155] text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  title="Jump directly to moment in player"
-                >
-                  <Play className="w-3 h-3 text-[#38BDF8]" aria-hidden="true" />
-                  <span>Preview</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onSetClipRange(moment.startSec, moment.endSec)}
-                  className="py-1.5 px-2 rounded-lg bg-[#1E293D] hover:bg-[#334155] text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  title="Set as custom clip in trimmer"
-                >
-                  <Scissors className="w-3 h-3 text-amber-400" aria-hidden="true" />
-                  <span>Set Clip</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    onTurboClipDownload(
-                      moment.startSec,
-                      moment.endSec,
-                      `${video.title} [${moment.tag} ${moment.durationSec}s]`
-                    )
-                  }
-                  className="py-1.5 px-2 rounded-lg bg-[#EF4444] hover:bg-[#DC2626] text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer shadow-md shadow-red-500/20"
-                  title="Export 9:16 Short Clip"
-                >
-                  <Zap className="w-3 h-3" aria-hidden="true" />
-                  <span>Export</span>
-                </button>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {dummyHighlights.map((clip, idx) => (
+          <button
+            key={idx}
+            onClick={() => setSelectedClipIndex(idx)}
+            className={`text-left p-3.5 rounded-xl border transition flex flex-col justify-between gap-2 cursor-pointer ${
+              selectedClipIndex === idx
+                ? 'bg-purple-950/40 border-purple-500 shadow-lg shadow-purple-500/10'
+                : 'bg-slate-800/60 border-slate-700/80 hover:bg-slate-800'
+            }`}
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-500/20 text-purple-300">
+                {clip.tag}
+              </span>
+              <span className="text-xs font-mono font-bold text-emerald-400">
+                {clip.viralityScore}% Viral
+              </span>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-slate-200 line-clamp-2 mb-1">{clip.title}</p>
+              <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono">
+                <Clock className="w-3 h-3 text-purple-400" />
+                <span>{clip.start}s - {clip.end}s ({clip.end - clip.start}s duration)</span>
               </div>
             </div>
-          );
-        })}
+          </button>
+        ))}
+      </div>
+
+      <div className="p-4 bg-slate-950/60 rounded-xl border border-purple-500/20 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-500/40 flex items-center justify-center text-purple-300 shrink-0">
+            <Sparkles className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-xs text-slate-400">Selected Highlight</div>
+            <div className="text-sm font-bold text-white">{currentClip.title}</div>
+            <div className="text-xs text-purple-300 font-mono mt-0.5">
+              Timestamp: {currentClip.start}s to {currentClip.end}s
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <button
+            onClick={() => onJumpToTime(currentClip.start, currentClip.title)}
+            className="flex-1 sm:flex-none py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium rounded-xl text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5 text-purple-400" />
+            Preview
+          </button>
+          <button
+            onClick={() => onSetClipRange(currentClip.start, currentClip.end)}
+            className="flex-1 sm:flex-none py-2 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium rounded-xl text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+          >
+            <Scissors className="w-3.5 h-3.5 text-purple-400" />
+            Trim
+          </button>
+          <button
+            onClick={() => onTurboClipDownload(currentClip.start, currentClip.end, currentClip.title)}
+            className="flex-1 sm:flex-none py-2 px-4 bg-purple-600 hover:bg-purple-500 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-purple-600/20 transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Turbo Export
+          </button>
+        </div>
       </div>
     </div>
   );

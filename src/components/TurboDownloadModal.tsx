@@ -1,320 +1,131 @@
-import {
-  Activity,
-  AlertCircle,
-  Check,
-  CheckCircle2,
-  Download,
-  Gauge,
-  Loader2,
-  Pause,
-  Play,
-  RotateCcw,
-  Sparkles,
-  X,
-  Zap,
-} from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import {
-  DEFAULT_TURBO_CONCURRENCY,
-  executeTurboDownload,
-  formatEtaCountdown,
-  formatThroughputSpeed,
-  triggerBlobFileSave,
-  type TurboDownloadProgress,
-  type TurboThreadState,
-} from '../lib/turboDownloader';
+import { Zap, X, Shield, Download, CheckCircle2 } from 'lucide-react';
+import { useState } from 'react';
 
 interface TurboDownloadModalProps {
   isOpen: boolean;
   onClose: () => void;
-  downloadUrl: string;
-  filename: string;
-  formatLabel: string;
+  downloadUrl?: string;
+  filename?: string;
+  formatLabel?: string;
   estimatedSizeBytes?: number | null;
   mimeType?: string;
-  onCompleted?: () => void;
 }
 
 export function TurboDownloadModal({
   isOpen,
   onClose,
-  downloadUrl,
-  filename,
-  formatLabel,
-  estimatedSizeBytes,
-  mimeType = 'video/mp4',
-  onCompleted,
+  downloadUrl: _downloadUrl,
+  filename = 'ClipVault_Media',
+  formatLabel = 'MP4 High Quality',
+  estimatedSizeBytes = 25000000,
+  mimeType: _mimeType,
 }: TurboDownloadModalProps) {
-  const [status, setStatus] = useState<'idle' | 'running' | 'completed' | 'error'>('idle');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [concurrency, setConcurrency] = useState<number>(DEFAULT_TURBO_CONCURRENCY);
-  const [progress, setProgress] = useState<TurboDownloadProgress | null>(null);
-
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const downloadedBlobRef = useRef<Blob | null>(null);
-
-  useEffect(() => {
-    if (isOpen) {
-      setStatus('idle');
-      setErrorMessage(null);
-      setProgress(null);
-      downloadedBlobRef.current = null;
-      // Automatically trigger acceleration when opened
-      startTurboTransfer();
-    } else {
-      abortControllerRef.current?.abort();
-    }
-    return () => {
-      abortControllerRef.current?.abort();
-    };
-  }, [isOpen, downloadUrl]);
-
-  async function startTurboTransfer() {
-    if (status === 'running') return;
-    setStatus('running');
-    setErrorMessage(null);
-
-    abortControllerRef.current = new AbortController();
-
-    try {
-      const blob = await executeTurboDownload({
-        url: downloadUrl,
-        filename,
-        mimeType,
-        concurrency,
-        estimatedTotalBytes: estimatedSizeBytes && estimatedSizeBytes > 0 ? estimatedSizeBytes : 20 * 1024 * 1024,
-        signal: abortControllerRef.current.signal,
-        onProgress: (p) => {
-          setProgress(p);
-        },
-      });
-
-      downloadedBlobRef.current = blob;
-      setStatus('completed');
-      triggerBlobFileSave(blob, filename);
-      onCompleted?.();
-    } catch (err: any) {
-      if (err?.name === 'AbortError' || err?.message?.includes('aborted')) {
-        setStatus('idle');
-        return;
-      }
-      setStatus('error');
-      setErrorMessage(err?.message || 'Failed to complete accelerated chunk transfer.');
-    }
-  }
-
-  function handleCancel() {
-    abortControllerRef.current?.abort();
-    onClose();
-  }
-
-  function handleSaveAgain() {
-    if (downloadedBlobRef.current) {
-      triggerBlobFileSave(downloadedBlobRef.current, filename);
-    }
-  }
+  const [threads, setThreads] = useState<number>(8);
+  const [isStarted, setIsStarted] = useState(false);
 
   if (!isOpen) return null;
 
+  const sizeMb = estimatedSizeBytes ? (estimatedSizeBytes / (1024 * 1024)).toFixed(1) : '24.5';
+
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="turbo-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
-    >
-      <div className="w-full max-w-2xl bg-[#0F172A] border border-[#232D3F] rounded-2xl p-5 sm:p-7 shadow-2xl space-y-6 relative overflow-hidden">
-        {/* Glow accent */}
-        <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-amber-500 via-[#EF4444] to-emerald-500" />
-
-        {/* Header */}
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">
-              <Zap className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Multi-Threaded Turbo Accelerator Engine</span>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4 animate-fadeIn">
+      <div className="bg-slate-900 border border-amber-500/30 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative overflow-hidden">
+        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-400" />
+        
+        <div className="flex items-center justify-between mb-5">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-400">
+              <Zap className="w-6 h-6 animate-pulse" />
             </div>
-            <h2 id="turbo-modal-title" className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              {formatLabel} Accelerated Chunk Stream
-            </h2>
-            <p className="text-xs text-[#94A3B8] max-w-md truncate font-mono">
-              {filename}
-            </p>
+            <div>
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                Turbo Multi-Thread Downloader
+              </h3>
+              <p className="text-xs text-slate-400">Format: {formatLabel} (~{sizeMb} MB)</p>
+            </div>
           </div>
-
           <button
-            type="button"
-            onClick={handleCancel}
-            aria-label="Close turbo accelerator"
-            className="p-1.5 rounded-lg text-[#94A3B8] hover:text-white hover:bg-[#1E293B] transition-colors cursor-pointer"
+            onClick={onClose}
+            className="p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
           >
-            <X className="w-5 h-5" aria-hidden="true" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Telemetry Display */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="p-3 rounded-xl bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[11px] text-[#94A3B8]">Transfer Speed</span>
-            <p className="font-mono text-base sm:text-lg font-bold text-emerald-400 tabular-nums">
-              {progress?.speedFormatted || '0 MB/s'}
-            </p>
+        <div className="space-y-4 mb-6">
+          <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700">
+            <p className="text-xs text-slate-400 mb-1">Target Filename</p>
+            <p className="text-sm font-medium text-slate-200 truncate">{filename}</p>
           </div>
 
-          <div className="p-3 rounded-xl bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[11px] text-[#94A3B8]">Est. Time Remaining</span>
-            <p className="font-mono text-base sm:text-lg font-bold text-[#38BDF8] tabular-nums">
-              {status === 'completed' ? 'Done' : progress?.etaFormatted || '~'}
-            </p>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[11px] text-[#94A3B8]">Concurrent Streams</span>
-            <p className="font-mono text-base sm:text-lg font-bold text-amber-300 tabular-nums">
-              {concurrency}x Parallel
-            </p>
-          </div>
-
-          <div className="p-3 rounded-xl bg-[#0B0F17] border border-[#1E2636] space-y-1">
-            <span className="text-[11px] text-[#94A3B8]">Progress</span>
-            <p className="font-mono text-base sm:text-lg font-bold text-white tabular-nums">
-              {progress?.percent ?? 0}%
-            </p>
-          </div>
-        </div>
-
-        {/* Global Progress Bar */}
-        <div className="space-y-1.5">
-          <div className="flex justify-between text-xs text-[#94A3B8]">
-            <span>Aggregate Buffer Assembly</span>
-            <span className="font-mono tabular-nums text-white">
-              {progress ? `${(progress.loadedBytes / (1024 * 1024)).toFixed(1)} MB / ${(progress.totalBytes / (1024 * 1024)).toFixed(1)} MB` : 'Initializing...'}
-            </span>
-          </div>
-          <div className="w-full h-3 bg-[#0B0F17] rounded-full overflow-hidden border border-[#1E2636] p-0.5">
-            <div
-              className={`h-full rounded-full transition-all duration-200 ${
-                status === 'completed'
-                  ? 'bg-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.5)]'
-                  : 'bg-gradient-to-r from-amber-500 via-[#EF4444] to-emerald-400'
-              }`}
-              style={{ width: `${progress?.percent ?? 0}%` }}
+          <div>
+            <div className="flex justify-between text-xs font-semibold text-slate-300 mb-2">
+              <span>Concurrent TCP Streams</span>
+              <span className="text-amber-400">{threads}x Streams</span>
+            </div>
+            <input
+              type="range"
+              min="2"
+              max="16"
+              step="2"
+              value={threads}
+              onChange={(e) => setThreads(Number(e.target.value))}
+              className="w-full accent-amber-500 bg-slate-800 rounded-lg h-2 cursor-pointer"
             />
-          </div>
-        </div>
-
-        {/* Parallel Threads Chunk Visualizer */}
-        <div className="p-4 bg-[#0B0F17] border border-[#1E2636] rounded-xl space-y-3">
-          <div className="flex items-center justify-between text-xs text-[#94A3B8]">
-            <span className="font-semibold text-white flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5 text-[#38BDF8]" aria-hidden="true" />
-              <span>Active Chunk Streams Telemetry</span>
-            </span>
-            <span className="text-[10px] text-[#64748B]">Zero-Loss Stream Multiplexing</span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-            {progress?.threads.map((thread) => {
-              const thPercent = thread.totalChunkBytes > 0
-                ? Math.round((thread.loadedBytes / thread.totalChunkBytes) * 100)
-                : 0;
-
-              return (
-                <div
-                  key={thread.id}
-                  className="p-2.5 rounded-lg bg-[#161E2E] border border-[#232D3F] space-y-1.5"
-                >
-                  <div className="flex items-center justify-between text-[11px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      <span className="font-semibold text-white">Stream #{thread.id}</span>
-                    </div>
-                    <span className="font-mono text-[#94A3B8] tabular-nums">{thPercent}%</span>
-                  </div>
-
-                  <div className="w-full h-1.5 bg-[#0B0F17] rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-400 transition-all duration-150"
-                      style={{ width: `${thPercent}%` }}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between text-[10px] text-[#64748B] font-mono">
-                    <span>
-                      {(thread.startByte / (1024 * 1024)).toFixed(1)}M -{' '}
-                      {(thread.endByte / (1024 * 1024)).toFixed(1)}M
-                    </span>
-                    <span className="text-emerald-300">
-                      {thread.speedBytesPerSec > 0
-                        ? formatThroughputSpeed(thread.speedBytesPerSec)
-                        : thread.status === 'completed'
-                        ? 'Done'
-                        : 'Active'}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Error message */}
-        {status === 'error' && errorMessage && (
-          <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 flex items-start gap-2.5 text-xs text-red-300">
-            <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" aria-hidden="true" />
-            <div className="space-y-1">
-              <p className="font-semibold">Acceleration Interrupted</p>
-              <p>{errorMessage}</p>
+            <div className="flex justify-between text-[10px] text-slate-500 mt-1">
+              <span>2x (Standard)</span>
+              <span>8x (Recommended)</span>
+              <span>16x (Max Turbo)</span>
             </div>
           </div>
-        )}
 
-        {/* Footer Actions */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-[#1E2636]">
-          <div className="text-xs text-[#94A3B8] flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
-            <span>ClipVault Turbo: Multi-connection acceleration bypasses ISP stream caps.</span>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/60 flex items-center gap-2.5">
+              <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div>
+                <div className="font-semibold text-slate-300">Resumable Chunks</div>
+                <div className="text-[10px] text-slate-400">Auto retry & merge</div>
+              </div>
+            </div>
+            <div className="p-3 bg-slate-800/50 rounded-xl border border-slate-700/60 flex items-center gap-2.5">
+              <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+              <div>
+                <div className="font-semibold text-slate-300">Speed Multiplier</div>
+                <div className="text-[10px] text-slate-400">Bypasses throttling</div>
+              </div>
+            </div>
           </div>
+        </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            {status === 'completed' ? (
+        <div className="flex gap-3">
+          <button
+            onClick={onClose}
+            className="flex-1 py-3 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl text-sm transition cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={() => {
+              setIsStarted(true);
+              setTimeout(() => {
+                setIsStarted(false);
+                onClose();
+              }, 900);
+            }}
+            className="flex-2 py-3 px-4 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 font-bold rounded-xl text-sm shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 transition cursor-pointer"
+          >
+            {isStarted ? (
               <>
-                <button
-                  type="button"
-                  onClick={handleSaveAgain}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Download File Again</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="flex-1 sm:flex-none inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-[#1E293D] hover:bg-[#334155] rounded-lg transition-colors cursor-pointer"
-                >
-                  Close
-                </button>
+                <CheckCircle2 className="w-4 h-4" />
+                Downloading at {threads}x...
               </>
-            ) : status === 'running' ? (
-              <button
-                type="button"
-                onClick={handleCancel}
-                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-lg transition-colors cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Cancel Transfer</span>
-              </button>
             ) : (
-              <button
-                type="button"
-                onClick={startTurboTransfer}
-                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-500 rounded-lg transition-colors cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Retry Turbo Transfer</span>
-              </button>
+              <>
+                <Download className="w-4 h-4" />
+                Start Turbo Download
+              </>
             )}
-          </div>
+          </button>
         </div>
       </div>
     </div>

@@ -858,7 +858,7 @@ export function AudioWaveformPreviewPlayer({
 
           {/* Presets Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-            {AUDIO_DSP_PRESETS.map((preset) => {
+            {Object.values(AUDIO_DSP_PRESETS).map((preset) => {
               const isActive = activeDspPreset === preset.key;
               return (
                 <button
